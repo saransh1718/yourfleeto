@@ -31,8 +31,8 @@ export default function Compliance() {
         initial={{ doc_type: "rc" }}
         fields={[
           { key: "doc_type", label: "Doc Type", type: "select", required: true, options: ["rc", "insurance", "puc", "permit", "fitness", "road_tax", "license", "other"] },
-          { key: "truck_id", label: "Truck", type: "select", options: [{ value: "", label: "—" }, ...trucks.map(t => ({ value: t.id, label: t.reg_number }))] },
-          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
+          { key: "truck_id", label: "Truck", type: "select", options: [{ value: "__none__", label: "—" }, ...trucks.map(t => ({ value: t.id, label: t.reg_number }))] },
+          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "__none__", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
           { key: "number", label: "Document Number" },
           { key: "issue_date", label: "Issue Date", type: "date" },
           { key: "expiry_date", label: "Expiry Date", type: "date", required: true },
