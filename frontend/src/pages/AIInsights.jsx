@@ -1,8 +1,8 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState } from "react";
 import api from "@/lib/api";
 import { PageHeader, inr } from "@/components/Shared";
 import { Button } from "@/components/ui/button";
-import { Sparkles, TrendingUp, AlertTriangle, Trophy, Mic } from "lucide-react";
+import { Sparkles, TrendingUp, AlertTriangle, Trophy, Mic, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,7 @@ export default function AIInsights() {
   const [prompt, setPrompt] = useState("What's the biggest risk in my fleet right now?");
   const [answer, setAnswer] = useState("");
   const [listening, setListening] = useState(false);
-  const recognitionRef = useRef(null);
+  const [speaking, setSpeaking] = useState(false);
 
   useEffect(() => {
     api.get("/ai/truck_profitability").then(r => setProfitability(r.data));
@@ -29,9 +29,31 @@ export default function AIInsights() {
     setLoading(false);
   };
 
-  const askGemini = async () => {
+  const speak = (text) => {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-IN";
+    utterance.rate = 1;
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const stopSpeaking = () => {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    setSpeaking(false);
+  };
+
+  const askGemini = async (overridePrompt) => {
+    const q = overridePrompt !== undefined ? overridePrompt : prompt;
     setLoading(true);
-    try { const { data } = await api.post("/ai/quick_alert", { prompt }); setAnswer(data.answer); }
+    try {
+      const { data } = await api.post("/ai/quick_alert", { prompt: q });
+      setAnswer(data.answer);
+      speak(data.answer);
+    }
     catch { toast.error("Gemini failed"); }
     setLoading(false);
   };
@@ -48,11 +70,11 @@ export default function AIInsights() {
     recognition.lang = "en-IN";
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
-    recognitionRef.current = recognition;
 
     recognition.onresult = (event) => {
       const transcript = event.results[0][0].transcript;
       setPrompt(transcript);
+      askGemini(transcript);
     };
     recognition.onerror = () => {
       toast.error("Couldn't hear you, try again.");
@@ -143,12 +165,27 @@ export default function AIInsights() {
             onClick={startListening}
             disabled={listening}
             data-testid="voice-input-btn"
+            title="Speak your question"
           >
             <Mic className={`w-4 h-4 ${listening ? "text-destructive animate-pulse" : ""}`} />
           </Button>
-          <Button onClick={askGemini} disabled={loading} data-testid="gemini-ask-btn">Ask</Button>
+          <Button onClick={() => askGemini()} disabled={loading} data-testid="gemini-ask-btn">Ask</Button>
         </div>
-        {answer && <p className="mt-4 text-sm text-foreground/90 whitespace-pre-wrap" data-testid="gemini-answer">{answer}</p>}
+        {answer && (
+          <div className="mt-4 flex items-start gap-2" data-testid="gemini-answer">
+            <p className="text-sm text-foreground/90 whitespace-pre-wrap flex-1">{answer}</p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={speaking ? stopSpeaking : () => speak(answer)}
+              title={speaking ? "Stop reading" : "Read aloud"}
+              data-testid="tts-btn"
+            >
+              <Volume2 className={`w-4 h-4 ${speaking ? "text-primary animate-pulse" : ""}`} />
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );
