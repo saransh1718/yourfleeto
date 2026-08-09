@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import api from "@/lib/api";
 import { PageHeader, inr } from "@/components/Shared";
 import { Button } from "@/components/ui/button";
-import { Sparkles, TrendingUp, AlertTriangle, Trophy } from "lucide-react";
+import { Sparkles, TrendingUp, AlertTriangle, Trophy, Mic } from "lucide-react";
 import { toast } from "sonner";
 import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,8 @@ export default function AIInsights() {
   const [loading, setLoading] = useState(false);
   const [prompt, setPrompt] = useState("What's the biggest risk in my fleet right now?");
   const [answer, setAnswer] = useState("");
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef(null);
 
   useEffect(() => {
     api.get("/ai/truck_profitability").then(r => setProfitability(r.data));
@@ -32,6 +34,35 @@ export default function AIInsights() {
     try { const { data } = await api.post("/ai/quick_alert", { prompt }); setAnswer(data.answer); }
     catch { toast.error("Gemini failed"); }
     setLoading(false);
+  };
+
+  const startListening = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      toast.error("Voice input isn't supported in this browser. Try Chrome.");
+      return;
+    }
+    if (listening) return;
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognitionRef.current = recognition;
+
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      setPrompt(transcript);
+    };
+    recognition.onerror = () => {
+      toast.error("Couldn't hear you, try again.");
+    };
+    recognition.onend = () => {
+      setListening(false);
+    };
+
+    setListening(true);
+    recognition.start();
   };
 
   return (
@@ -105,6 +136,16 @@ export default function AIInsights() {
         </div>
         <div className="mt-3 flex gap-2">
           <Input value={prompt} onChange={(e) => setPrompt(e.target.value)} data-testid="gemini-prompt-input" />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={startListening}
+            disabled={listening}
+            data-testid="voice-input-btn"
+          >
+            <Mic className={`w-4 h-4 ${listening ? "text-destructive animate-pulse" : ""}`} />
+          </Button>
           <Button onClick={askGemini} disabled={loading} data-testid="gemini-ask-btn">Ask</Button>
         </div>
         {answer && <p className="mt-4 text-sm text-foreground/90 whitespace-pre-wrap" data-testid="gemini-answer">{answer}</p>}
