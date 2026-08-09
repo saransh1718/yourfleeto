@@ -41,12 +41,15 @@ export default function CrudTable({ endpoint, title, fields, columns, initial = 
   const submit = async () => {
     try {
       const payload = { ...form };
-      // coerce numbers
-      fields.forEach((f) => {
-        if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
-          payload[f.key] = Number(payload[f.key]);
-        }
-      });
+// coerce numbers, and convert placeholder "__none__" selects back to empty
+fields.forEach((f) => {
+  if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
+    payload[f.key] = Number(payload[f.key]);
+  }
+  if (f.type === "select" && payload[f.key] === "__none__") {
+    payload[f.key] = "";
+  }
+});
       if (editing) await api.put(`/${endpoint}/${editing.id}`, payload);
       else await api.post(`/${endpoint}`, payload);
       toast.success(editing ? "Updated" : "Created");
