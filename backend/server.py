@@ -632,13 +632,13 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
         match = re.search(r"[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,2}\s?\d{3,4}", prompt_text.upper())
         if match:
             reg_query = match.group(0).replace(" ", "")
-            trucks = await pgdb.find("trucks", {"company_id": u["company_id"]})
+trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]})
             truck = next((t for t in trucks if t["reg_number"].replace(" ", "").upper() == reg_query), None)
 
             if not truck:
                 return {"answer": f"I couldn't find a truck matching '{reg_query}'. Please check the registration number and try again."}
 
-            docs = await pgdb.find("compliance", {"company_id": u["company_id"], "truck_id": truck["id"]})
+            docs = await pgdb.find_all("compliance", {"company_id": u["company_id"], "truck_id": truck["id"]})
             if not docs:
                 return {"answer": f"No compliance documents found for {truck['reg_number']} yet."}
 
