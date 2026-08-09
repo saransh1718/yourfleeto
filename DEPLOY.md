@@ -1,6 +1,6 @@
-# YourFleetAI v2 — Free Deployment Guide
+# YourFleetAI v2 — Free Deployment Guide (Supabase + Render + Vercel)
 
-Deploy the entire app **for free forever** using Vercel + Render + MongoDB Atlas. No credit card required.
+Deploy the entire app **for free forever**. No credit card required.
 
 ## Overview
 
@@ -8,26 +8,32 @@ Deploy the entire app **for free forever** using Vercel + Render + MongoDB Atlas
 |---|---|---|---|
 | Frontend (React) | Vercel | Free | Unlimited bandwidth |
 | Backend (FastAPI) | Render | Free | Sleeps after 15 min idle · ~30s cold start |
-| Database (MongoDB) | MongoDB Atlas M0 | Free | 512MB storage |
+| Database (Postgres) | **Supabase** | Free | 500MB storage · always-on |
 
 Total time: ~30-45 minutes for first-time setup.
 
 ---
 
-## Step 1 — MongoDB Atlas (free database)
+## Step 1 — Supabase (free Postgres database)
 
-1. Go to **https://www.mongodb.com/cloud/atlas/register** and sign up (no credit card)
-2. Create a new project, then click **"Build a Database"**
-3. Pick the **M0 Free** tier · any region close to your users (e.g. Mumbai)
-4. Set a username + password (save these — you'll need them)
-5. In **Network Access** → **Add IP Address** → click **"Allow Access from Anywhere"** (`0.0.0.0/0`)
-6. In **Database → Connect → Drivers** → copy the connection string. It looks like:
+1. Go to **https://supabase.com** and sign up (GitHub login, no credit card)
+2. Click **"New Project"**:
+   - Name: `yourfleetai`
+   - Database password: **set a strong password and save it** — you'll need it
+   - Region: pick closest to your users (e.g. Mumbai / Singapore)
+   - Plan: **Free**
+3. Wait 2 min for the project to provision
+4. Once ready, go to **Project Settings → Database → Connection string**
+5. Choose **Transaction pooler** (recommended for serverless / free plans)
+6. Copy the URI — it looks like:
    ```
-   mongodb+srv://<username>:<password>@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority
+   postgresql://postgres.abcdefgh:PASSWORD@aws-0-ap-south-1.pooler.supabase.com:6543/postgres
    ```
-   Replace `<username>` and `<password>` with your actual values.
+   Replace `PASSWORD` with the actual password you set.
 
-Save this string — you'll paste it into Render.
+**Note:** The app auto-creates all tables on first startup via `schema.sql` — you don't need to manually run any SQL.
+
+Save this connection string — you'll paste it into Render.
 
 ---
 
@@ -45,18 +51,19 @@ Save this string — you'll paste it into Render.
    - **Plan**: **Free**
 5. Add **Environment Variables** (click "Advanced"):
    ```
-   MONGO_URL         = <the Atlas connection string from Step 1>
-   DB_NAME           = yourfleetai
+   DATABASE_URL      = <the Supabase Postgres URI from Step 1>
    JWT_SECRET        = <any long random string, e.g. from https://1password.com/password-generator>
    EMERGENT_LLM_KEY  = sk-emergent-e0cEc3e1c1f385d2f4
    CORS_ORIGINS      = *
    PYTHON_VERSION    = 3.11
    ```
-   *(You'll come back and tighten `CORS_ORIGINS` in Step 4)*
+   *(You'll tighten `CORS_ORIGINS` in Step 4)*
 6. Click **Create Web Service** → wait 3-5 min for build
 7. Once deployed, copy your backend URL — it looks like `https://yourfleetai-backend.onrender.com`
 
 **Test it**: open `https://yourfleetai-backend.onrender.com/api/` in a browser — you should see `{"message":"Hello World"}`.
+
+The backend auto-runs `schema.sql` on first start and seeds demo data (`demo@yourfleetai.com` / `Demo@123`).
 
 ---
 
@@ -75,7 +82,7 @@ Save this string — you'll paste it into Render.
    ```
    *(Use YOUR Render URL from Step 2)*
 5. Click **Deploy** → wait 2-3 min
-6. Once live, you'll get a URL like `https://fleetgpt.vercel.app` — this is your live site!
+6. Once live, you'll get a URL like `https://fleetgpt.vercel.app`
 
 ---
 
@@ -88,7 +95,6 @@ Now that Vercel gave you a URL, go back to Render:
    ```
    CORS_ORIGINS = https://fleetgpt.vercel.app
    ```
-   *(Or whatever your Vercel URL is)*
 3. Save — Render will auto-restart the backend
 
 ---
@@ -112,7 +118,16 @@ Now your backend gets pinged every 5 min and stays awake 24/7. Still totally fre
 Your live URL: **https://fleetgpt.vercel.app** (or your custom Vercel name)
 
 - Login with `demo@yourfleetai.com` / `Demo@123`
-- Public tracking works at `https://fleetgpt.vercel.app/track/LR-2026-00001`
+- Public tracking: `https://fleetgpt.vercel.app/track/LR-2026-00001`
+
+---
+
+## Verifying data in Supabase
+
+Go to your Supabase project → **Table Editor**. You'll see all 16 tables:
+`companies`, `users`, `trucks`, `drivers`, `staff`, `trips`, `fuel`, `maintenance`, `contracts`, `contract_payments`, `fastag`, `compliance`, `customers`, `invoices`, `other_income`, `other_expense`.
+
+Click any table to browse/edit rows directly.
 
 ---
 
@@ -123,18 +138,21 @@ Your live URL: **https://fleetgpt.vercel.app** (or your custom Vercel name)
 → After changing env vars in Render, wait 1-2 min for redeploy
 
 **Backend not seeding demo data**
-→ Check Render logs for "Seeded demo company" — if missing, check MONGO_URL is correct
+→ Check Render logs for "Seeded demo company" — if missing, verify DATABASE_URL is correct and includes the password
+
+**"connection refused" or SSL errors**
+→ Make sure you're using the **Transaction pooler** URI (port `6543`), not the Direct connection (port `5432`)
 
 **First request very slow**
 → That's the Render cold start. Set up UptimeRobot (Step 5) to fix it.
 
 **LLM calls timing out**
-→ Render free has no timeout limit on requests (unlike Vercel), so Claude/Gemini calls work fine
+→ Render free has no timeout limit on requests (unlike Vercel), so Claude/Gemini calls work fine.
 
 ---
 
 ## When you outgrow the free tier
 
-- **MongoDB Atlas**: upgrade to M10 (~$60/mo) when you hit 512MB — thousands of trucks fit before that
+- **Supabase**: upgrade to Pro ($25/mo) when you hit 500MB — thousands of trucks fit before that
 - **Render**: upgrade to Starter ($7/mo) if you want no sleeping
 - **Vercel**: hobby free tier is very generous — you likely never need to upgrade
