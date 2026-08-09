@@ -21,7 +21,7 @@ export default function FuelPage() {
         testIdPrefix="fuel"
         fields={[
           { key: "truck_id", label: "Truck", type: "select", required: true, options: trucks.map(t => ({ value: t.id, label: t.reg_number })) },
-          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
+          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "__none__", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
           { key: "date", label: "Date", type: "date", required: true },
           { key: "liters", label: "Liters", type: "number", step: "0.01", required: true },
           { key: "rate_per_liter", label: "₹ / Liter", type: "number", step: "0.01", required: true },
