@@ -33,8 +33,8 @@ export default function Trips() {
         initial={{ status: "planned", advance: 0 }}
         fields={[
           { key: "truck_id", label: "Truck", type: "select", required: true, options: trucks.map(t => ({ value: t.id, label: t.reg_number })) },
-          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "none", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
-          { key: "customer_id", label: "Customer", type: "select", options: [{ value: "none", label: "—" }, ...customers.map(c => ({ value: c.id, label: c.name }))] },
+          { key: "driver_id", label: "Driver", type: "select", options: [{ value: "__none__", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
+          { key: "customer_id", label: "Customer", type: "select", options: [{ value: "__none__", label: "—" }, ...customers.map(c => ({ value: c.id, label: c.name }))] },
           { key: "from_location", label: "From", required: true },
           { key: "to_location", label: "To", required: true },
           { key: "start_date", label: "Start Date", type: "date", required: true },
