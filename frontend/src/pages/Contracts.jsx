@@ -21,7 +21,7 @@ export default function Contracts() {
         fields={[
           { key: "title", label: "Title", required: true },
           { key: "truck_id", label: "Truck", type: "select", required: true, options: trucks.map(t => ({ value: t.id, label: t.reg_number })) },
-          { key: "customer_id", label: "Customer", type: "select", options: [{ value: "", label: "—" }, ...customers.map(c => ({ value: c.id, label: c.name }))] },
+          { key: "customer_id", label: "Customer", type: "select", options: [{ value: "__none__", label: "—" }, ...customers.map(c => ({ value: c.id, label: c.name }))] },
           { key: "start_date", label: "Start Date", type: "date", required: true },
           { key: "end_date", label: "End Date", type: "date" },
           { key: "monthly_amount", label: "Monthly Amount (₹)", type: "number", required: true },
