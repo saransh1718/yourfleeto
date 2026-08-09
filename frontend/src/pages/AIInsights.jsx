@@ -16,6 +16,7 @@ export default function AIInsights() {
   const [answer, setAnswer] = useState("");
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [pdfData, setPdfData] = useState(null);
 
   useEffect(() => {
     api.get("/ai/truck_profitability").then(r => setProfitability(r.data));
@@ -47,16 +48,36 @@ export default function AIInsights() {
   };
 
   const askGemini = async (overridePrompt) => {
-    const q = overridePrompt !== undefined ? overridePrompt : prompt;
-    setLoading(true);
-    try {
-      const { data } = await api.post("/ai/quick_alert", { prompt: q });
-      setAnswer(data.answer);
-      speak(data.answer);
+  const q = overridePrompt !== undefined ? overridePrompt : prompt;
+  setLoading(true);
+  try {
+    const { data } = await api.post("/ai/quick_alert", { prompt: q });
+    setAnswer(data.answer);
+    speak(data.answer);
+    if (data.pdf_base64) {
+      setPdfData({ base64: data.pdf_base64, filename: data.pdf_filename });
+    } else {
+      setPdfData(null);
     }
-    catch { toast.error("Gemini failed"); }
-    setLoading(false);
-  };
+  }
+  catch { toast.error("Gemini failed"); }
+  setLoading(false);
+};
+
+const downloadPdf = () => {
+  if (!pdfData) return;
+  const byteChars = atob(pdfData.base64);
+  const byteNumbers = new Array(byteChars.length);
+  for (let i = 0; i < byteChars.length; i++) byteNumbers[i] = byteChars.charCodeAt(i);
+  const byteArray = new Uint8Array(byteNumbers);
+  const blob = new Blob([byteArray], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = pdfData.filename;
+  a.click();
+  URL.revokeObjectURL(url);
+};
 
   const startListening = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -172,20 +193,27 @@ export default function AIInsights() {
           <Button onClick={() => askGemini()} disabled={loading} data-testid="gemini-ask-btn">Ask</Button>
         </div>
         {answer && (
-          <div className="mt-4 flex items-start gap-2" data-testid="gemini-answer">
-            <p className="text-sm text-foreground/90 whitespace-pre-wrap flex-1">{answer}</p>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={speaking ? stopSpeaking : () => speak(answer)}
-              title={speaking ? "Stop reading" : "Read aloud"}
-              data-testid="tts-btn"
-            >
-              <Volume2 className={`w-4 h-4 ${speaking ? "text-primary animate-pulse" : ""}`} />
-            </Button>
-          </div>
-        )}
+  <div className="mt-4" data-testid="gemini-answer">
+    <div className="flex items-start gap-2">
+      <p className="text-sm text-foreground/90 whitespace-pre-wrap flex-1">{answer}</p>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={speaking ? stopSpeaking : () => speak(answer)}
+        title={speaking ? "Stop reading" : "Read aloud"}
+        data-testid="tts-btn"
+      >
+        <Volume2 className={`w-4 h-4 ${speaking ? "text-primary animate-pulse" : ""}`} />
+      </Button>
+    </div>
+    {pdfData && (
+      <Button onClick={downloadPdf} className="mt-2" data-testid="download-pdf-btn">
+        📄 Download {pdfData.filename}
+      </Button>
+    )}
+  </div>
+)}
       </div>
     </div>
   );
