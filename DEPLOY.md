@@ -54,7 +54,7 @@ Save this connection string — you'll paste it into Render.
    ```
    DATABASE_URL      = <the Supabase Postgres URI from Step 1>
    JWT_SECRET        = <any long random string, e.g. from https://1password.com/password-generator>
-   EMERGENT_LLM_KEY  = sk-emergent-e0cEc3e1c1f385d2f4
+   EMERGENT_LLM_KEY  = <your Emergent Universal LLM key — request it from Emergent support or paste the one you already have>
    CORS_ORIGINS      = *
    PYTHON_VERSION    = 3.11
    ```
