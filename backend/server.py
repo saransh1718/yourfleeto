@@ -580,15 +580,85 @@ async def fuel_anomalies(u: dict = Depends(get_current_user)):
     )
 
 
+import re
+import base64
+import io
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+from reportlab.lib.styles import getSampleStyleSheet
+
+def generate_compliance_pdf(truck, docs):
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4)
+    styles = getSampleStyleSheet()
+    elements = []
+
+    elements.append(Paragraph(f"Compliance Report — {truck['reg_number']}", styles["Title"]))
+    elements.append(Spacer(1, 12))
+
+    table_data = [["Doc Type", "Number", "Issue Date", "Expiry Date"]]
+    for d in docs:
+        table_data.append([
+            d.get("doc_type", "-").upper(),
+            d.get("number") or "-",
+            d.get("issue_date") or "-",
+            d.get("expiry_date") or "-",
+        ])
+
+    table = Table(table_data, colWidths=[100, 140, 100, 100])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f97316")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 8),
+    ]))
+    elements.append(table)
+    doc.build(elements)
+    buffer.seek(0)
+    return buffer.read()
+
+
 @api.post("/ai/quick_alert")
 async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
-    system = "You are the on-call AI ops assistant for an Indian trucking business. Reply in 1-2 tight sentences."
+    prompt_text = body.prompt or "Give me a quick fleet ops tip"
+    lower = prompt_text.lower()
+
+    wants_pdf = any(k in lower for k in ["pdf", "document", "report", "download"])
+
+    if wants_pdf:
+        match = re.search(r"[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,2}\s?\d{3,4}", prompt_text.upper())
+        if match:
+            reg_query = match.group(0).replace(" ", "")
+            trucks = await pgdb.find("trucks", {"company_id": u["company_id"]})
+            truck = next((t for t in trucks if t["reg_number"].replace(" ", "").upper() == reg_query), None)
+
+            if not truck:
+                return {"answer": f"I couldn't find a truck matching '{reg_query}'. Please check the registration number and try again."}
+
+            docs = await pgdb.find("compliance", {"company_id": u["company_id"], "truck_id": truck["id"]})
+            if not docs:
+                return {"answer": f"No compliance documents found for {truck['reg_number']} yet."}
+
+            pdf_bytes = generate_compliance_pdf(truck, docs)
+            pdf_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
+
+            return {
+                "answer": f"Here's the compliance report for {truck['reg_number']} — {len(docs)} document(s) found.",
+                "pdf_base64": pdf_b64,
+                "pdf_filename": f"compliance_{truck['reg_number']}.pdf",
+            }
+        else:
+            return {"answer": "Please tell me the truck's registration number (e.g. MH12AB1234) so I can generate the PDF report."}
+
+    system = "You are the on-call AI ops assistant for an Indian trucking business. Reply in 1-2 tight sentences. You do not have the ability to send emails or WhatsApp messages — never claim to."
     try:
-        text = await gemini_flash(system, body.prompt or "Give me a quick fleet ops tip", f"gemini-{u['company_id']}")
+        text = await gemini_flash(system, prompt_text, f"gemini-{u['company_id']}")
     except Exception as e:
         raise HTTPException(500, f"Gemini failed: {e}")
     return {"answer": text}
-
 
 # ============================================================
 # PUBLIC TRACKING
