@@ -33,11 +33,15 @@ async def _init_conn(conn: asyncpg.Connection):
 
 
 async def init_db() -> asyncpg.Pool:
-    """Create pool + run schema.sql (idempotent). Retries a few times."""
+    """Create pool + run schema.sql (idempotent). Retries a few times.
+    Auto-enables SSL for remote hosts (required by Supabase, Neon, etc)."""
     global _pool
     if _pool:
         return _pool
     dsn = os.environ["DATABASE_URL"]
+    # Force SSL for remote hosts (Supabase, Neon, Railway etc require it)
+    is_local = "localhost" in dsn or "127.0.0.1" in dsn
+    ssl_mode = None if is_local else "require"
     last_err = None
     for i in range(5):
         try:
@@ -47,6 +51,8 @@ async def init_db() -> asyncpg.Pool:
                 max_size=10,
                 init=_init_conn,
                 statement_cache_size=0,  # Supabase pooler compatibility
+                ssl=ssl_mode,
+                command_timeout=30,
             )
             break
         except Exception as e:
@@ -59,7 +65,7 @@ async def init_db() -> asyncpg.Pool:
     schema = (ROOT / "schema.sql").read_text()
     async with _pool.acquire() as conn:
         await conn.execute(schema)
-    log.info("Postgres pool ready · schema applied")
+    log.info(f"Postgres pool ready · schema applied · ssl={'yes' if ssl_mode else 'no (localhost)'}")
     return _pool
 
 

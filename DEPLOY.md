@@ -47,6 +47,7 @@ Save this connection string — you'll paste it into Render.
    - **Root Directory**: `backend`
    - **Runtime**: `Python 3`
    - **Build Command**: `pip install -r requirements.txt`
+     *(The `--extra-index-url` line at the top of requirements.txt automatically pulls the Emergent LLM library — no manual setup needed)*
    - **Start Command**: `uvicorn server:app --host 0.0.0.0 --port $PORT`
    - **Plan**: **Free**
 5. Add **Environment Variables** (click "Advanced"):
