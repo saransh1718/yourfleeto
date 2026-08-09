@@ -632,7 +632,7 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
         match = re.search(r"[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,2}\s?\d{3,4}", prompt_text.upper())
         if match:
             reg_query = match.group(0).replace(" ", "")
-trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]})
+            trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]})
             truck = next((t for t in trucks if t["reg_number"].replace(" ", "").upper() == reg_query), None)
 
             if not truck:
