@@ -5,24 +5,164 @@ import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+const INCOME_CATEGORIES = ["Trip Revenue", "Contract Payments", "Other"];
+const EXPENSE_CATEGORIES = [
+  "Fuel",
+  "Maintenance",
+  "Toll (FASTag)",
+  "Driver Salaries",
+  "Staff Salaries",
+  "Contract Investment",
+  "Other",
+];
+
+function EntryModal({ type, month, onClose, onSaved }) {
+  const isIncome = type === "income";
+  const categories = isIncome ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState(categories[0]);
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleSave = async () => {
+    if (!amount || Number(amount) <= 0) {
+      setError("Please enter a valid amount.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const payload = {
+        source: isIncome ? "manual" : undefined,
+        category,
+        amount: Number(amount),
+        date,
+        month,
+        notes,
+      };
+      const endpoint = isIncome ? "/other_income" : "/other_expense";
+      await api.post(endpoint, payload);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError("Failed to save entry. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="w-full max-w-md rounded-md border border-border bg-card p-6">
+        <div className="text-sm font-bold uppercase tracking-widest mb-4 text-primary">
+          {isIncome ? "Log Income" : "Log Expense"}
+        </div>
+
+        <div className="space-y-3">
+          <div>
+            <Label className="text-xs">Amount (₹)</Label>
+            <Input
+              type="number"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+              data-testid={`${type}-amount-input`}
+            />
+          </div>
+
+          <div>
+            <Label className="text-xs">Category</Label>
+            <select
+              className="w-full border border-border bg-background rounded-md h-9 px-3 text-sm"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              data-testid={`${type}-category-select`}
+            >
+              {categories.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <Label className="text-xs">Date</Label>
+            <Input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              data-testid={`${type}-date-input`}
+            />
+          </div>
+
+          <div>
+            <Label className="text-xs">Note (optional)</Label>
+            <textarea
+              className="w-full border border-border bg-background rounded-md p-2 text-sm min-h-[70px]"
+              maxLength={200}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Briefly explain this entry…"
+              data-testid={`${type}-notes-input`}
+            />
+          </div>
+
+          {error && <div className="text-xs text-red-500">{error}</div>}
+        </div>
+
+        <div className="flex justify-end gap-2 mt-5">
+          <button
+            className="text-sm px-4 py-2 rounded-md border border-border"
+            onClick={onClose}
+            disabled={saving}
+          >
+            Cancel
+          </button>
+          <button
+            className="text-sm px-4 py-2 rounded-md bg-primary text-primary-foreground disabled:opacity-50"
+            onClick={handleSave}
+            disabled={saving}
+            data-testid={`${type}-save-button`}
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Accounting() {
   const now = new Date();
   const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [month, setMonth] = useState(defaultMonth);
   const [data, setData] = useState(null);
+  const [modalType, setModalType] = useState(null); // "income" | "expense" | null
+
+  const fetchData = () => {
+    api.get(`/accounting/${month}`).then(r => setData(r.data));
+  };
 
   useEffect(() => {
-    api.get(`/accounting/${month}`).then(r => setData(r.data));
+    fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month]);
 
   if (!data) return <div className="text-sm text-muted-foreground">Loading…</div>;
 
-  const Row = ({ k, v, bold }) => (
+  const Row = ({ k, v, bold, note }) => (
     <TableRow className={bold ? "font-bold border-t border-border" : ""}>
-      <TableCell className="text-sm">{k}</TableCell>
+      <TableCell className="text-sm">
+        {k}
+        {note && <div className="text-xs text-muted-foreground font-normal mt-0.5">{note}</div>}
+      </TableCell>
       <TableCell className="text-right font-mono-tab">{inr(v)}</TableCell>
     </TableRow>
   );
+
+  const incomeEntries = data.income.other_income_entries || [];
+  const expenseEntries = data.expense.other_expense_entries || [];
 
   return (
     <div>
@@ -31,9 +171,25 @@ export default function Accounting() {
         subtitle="Full P&L: Trip revenue, contracts, other income vs fuel, maintenance, tolls, salaries."
         testId="accounting-header"
         action={
-          <div>
-            <Label htmlFor="month" className="text-xs">Month</Label>
-            <Input id="month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="accounting-month-input" />
+          <div className="flex items-end gap-3">
+            <div>
+              <Label htmlFor="month" className="text-xs">Month</Label>
+              <Input id="month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="accounting-month-input" />
+            </div>
+            <button
+              className="text-sm px-3 py-2 rounded-md bg-primary text-primary-foreground"
+              onClick={() => setModalType("income")}
+              data-testid="log-income-button"
+            >
+              + Log Income
+            </button>
+            <button
+              className="text-sm px-3 py-2 rounded-md border border-border"
+              onClick={() => setModalType("expense")}
+              data-testid="log-expense-button"
+            >
+              + Log Expense
+            </button>
           </div>
         }
       />
@@ -52,6 +208,14 @@ export default function Accounting() {
               <Row k="Trip Revenue" v={data.income.trip_revenue} />
               <Row k="Contract Payments" v={data.income.contract_payments} />
               <Row k="Other Income" v={data.income.other_income} />
+              {incomeEntries.map((entry) => (
+                <Row
+                  key={entry.id}
+                  k={`↳ ${entry.category}`}
+                  v={entry.amount}
+                  note={entry.notes}
+                />
+              ))}
               <Row k="Total Income" v={data.income.total} bold />
             </TableBody>
           </Table>
@@ -67,11 +231,28 @@ export default function Accounting() {
               <Row k="Staff Salaries" v={data.expense.staff_salaries} />
               <Row k="Contract Investment" v={data.expense.contract_investment} />
               <Row k="Other Expenses" v={data.expense.other_expenses} />
+              {expenseEntries.map((entry) => (
+                <Row
+                  key={entry.id}
+                  k={`↳ ${entry.category}`}
+                  v={entry.amount}
+                  note={entry.notes}
+                />
+              ))}
               <Row k="Total Expense" v={data.expense.total} bold />
             </TableBody>
           </Table>
         </div>
       </div>
+
+      {modalType && (
+        <EntryModal
+          type={modalType}
+          month={month}
+          onClose={() => setModalType(null)}
+          onSaved={fetchData}
+        />
+      )}
     </div>
   );
 }
