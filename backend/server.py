@@ -1,4 +1,5 @@
-0lti-tenant via company_id scoping. JWT auth via bearer token.
+"""YourFleetAI v2 backend — Postgres/Supabase edition.
+Multi-tenant via company_id scoping. JWT auth via bearer token.
 """
 import os
 import logging
