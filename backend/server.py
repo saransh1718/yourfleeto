@@ -852,6 +852,17 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     if not prompt_text:
         prompt_text = "Give me a quick fleet ops tip"
 
+    # Answer exact database questions BEFORE building the broad AI context.
+    # This is important: a simple question such as "How many trucks do I have?"
+    # must not depend on unrelated tables, context limits, or Gemini.
+    try:
+        deterministic = await deterministic_fleet_answer(prompt_text, u["company_id"])
+    except Exception as exc:
+        log.exception("Deterministic fleet lookup failed")
+        raise HTTPException(500, f"Fleet data lookup failed: {exc}")
+    if deterministic is not None:
+        return deterministic
+
     try:
         context = await build_fleet_context(prompt_text, u["company_id"])
     except Exception as exc:
@@ -862,13 +873,6 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     target = context.get("target", {}).get("truck") if context.get("target") else None
     pdf_requested = wants_pdf(prompt_text)
     kind = report_kind(prompt_text)
-
-    # Answer exact database questions without sending them through the LLM.
-    # This prevents hallucinated counts/statuses and makes simple questions
-    # instant while Gemini remains available for analysis and explanations.
-    deterministic = await deterministic_fleet_answer(prompt_text, u["company_id"])
-    if deterministic is not None:
-        return deterministic
 
     # Existing, working feature: merge the real private compliance files for a
     # specific truck. This is intentionally separate from the generic report

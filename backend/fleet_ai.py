@@ -56,8 +56,18 @@ async def build_fleet_context(prompt: str, company_id: str) -> Dict[str, Any]:
     """Collect company-scoped facts relevant to a natural-language question."""
     import db as pgdb
     reg = extract_registration(prompt)
+    # Lists are used for context/target lookup, but counts MUST come from COUNT(*).
+    # This prevents a large fleet from being silently capped by the context limit.
     trucks = await pgdb.find_all("trucks", {"company_id": company_id}, order_by="created_at ASC", limit=500)
     drivers = await pgdb.find_all("drivers", {"company_id": company_id}, order_by="created_at ASC", limit=500)
+
+    truck_count = int(await pgdb.count("trucks", {"company_id": company_id}) or 0)
+    active_trucks = int(await pgdb.count("trucks", {"company_id": company_id, "status": "active"}) or 0)
+    idle_trucks = int(await pgdb.count("trucks", {"company_id": company_id, "status": "idle"}) or 0)
+    maintenance_trucks = int(await pgdb.count("trucks", {"company_id": company_id, "status": "in_maintenance"}) or 0)
+    retired_trucks = int(await pgdb.count("trucks", {"company_id": company_id, "status": "retired"}) or 0)
+    driver_count = int(await pgdb.count("drivers", {"company_id": company_id}) or 0)
+    active_drivers = int(await pgdb.count("drivers", {"company_id": company_id, "status": "active"}) or 0)
 
     target = None
     if reg:
@@ -67,13 +77,15 @@ async def build_fleet_context(prompt: str, company_id: str) -> Dict[str, Any]:
         "today": datetime.now(timezone.utc).date().isoformat(),
         "company_id": company_id,
         "fleet": {
-            "truck_count": len(trucks),
-            "active": sum(1 for t in trucks if t.get("status") == "active"),
-            "idle": sum(1 for t in trucks if t.get("status") == "idle"),
-            "maintenance": sum(1 for t in trucks if t.get("status") == "in_maintenance"),
-            "retired": sum(1 for t in trucks if t.get("status") == "retired"),
-            "driver_count": len(drivers),
-            "active_drivers": sum(1 for d in drivers if d.get("status") == "active"),
+            "truck_count": truck_count,
+            "active": active_trucks,
+            "idle": idle_trucks,
+            "maintenance": maintenance_trucks,
+            "retired": retired_trucks,
+            "driver_count": driver_count,
+            "active_drivers": active_drivers,
+            "context_truck_rows": len(trucks),
+            "context_driver_rows": len(drivers),
         },
     }
 
@@ -218,7 +230,29 @@ async def deterministic_fleet_answer(prompt: str, company_id: str) -> Optional[D
     import db as pgdb
 
     # 1) Basic fleet counts / lists
-    if re.search(r"\b(how many|number of|count of)\b.*\b(trucks?|vehicles?)\b", p):
+    # These are deliberately deterministic. The model must never be allowed to
+    # invent a fleet size when Postgres can answer it exactly.
+    asks_active_trucks = bool(
+        re.search(r"\b(how many|number of|count of)\b.*\b(active|running|operational)\b.*\b(trucks?|vehicles?)\b", p)
+        or re.search(r"\b(active|running|operational)\b.*\b(trucks?|vehicles?)\b.*\b(how many|count|number)\b", p)
+    )
+    if asks_active_trucks:
+        active = await pgdb.count("trucks", {"company_id": company_id, "status": "active"})
+        return {
+            "answer": f"You currently have {active} active truck(s) in your fleet.",
+            "report_type": "fleet",
+            "deterministic": True,
+            "grounded": True,
+            "data_source": "postgres",
+        }
+
+    asks_total_trucks = bool(
+        re.search(r"\b(how many|number of|count of)\b.*\b(trucks?|vehicles?)\b", p)
+        or re.search(r"\b(total|overall)\b.*\b(fleet|trucks?|vehicles?)\b", p)
+        or re.search(r"\b(fleet|trucks?|vehicles?)\b.*\b(total|overall)\b", p)
+        or re.search(r"\b(my|our)\s+(fleet|trucks?|vehicles?)\b.*\b(how many|count|number)\b", p)
+    )
+    if asks_total_trucks:
         total = await pgdb.count("trucks", {"company_id": company_id})
         active = await pgdb.count("trucks", {"company_id": company_id, "status": "active"})
         idle = await pgdb.count("trucks", {"company_id": company_id, "status": "idle"})
@@ -231,6 +265,8 @@ async def deterministic_fleet_answer(prompt: str, company_id: str) -> Optional[D
             ),
             "report_type": "fleet",
             "deterministic": True,
+            "grounded": True,
+            "data_source": "postgres",
         }
 
     if re.search(r"\b(list|show|what are)\b.*\b(trucks?|vehicles?)\b", p):
@@ -254,9 +290,48 @@ async def deterministic_fleet_answer(prompt: str, company_id: str) -> Optional[D
             "answer": f"You currently have {total} driver(s), including {active} active driver(s).",
             "report_type": "drivers",
             "deterministic": True,
+            "grounded": True,
+            "data_source": "postgres",
         }
 
-    # 2) Compliance / expired documents
+    # 2) Exact truck lookup. If a user names a registration number, do not let
+    # Gemini invent details for a truck that does not exist in this company.
+    reg_query = extract_registration(prompt)
+    if reg_query and re.search(r"\b(everything|all details|details|about|information|info)\b", p):
+        trucks = await pgdb.find_all("trucks", {"company_id": company_id}, limit=500)
+        truck = next((t for t in trucks if normalize_reg(t.get("reg_number", "")) == reg_query), None)
+        if not truck:
+            return {
+                "answer": f"I couldn't find truck {reg_query} in your fleet.",
+                "report_type": "fleet",
+                "deterministic": True,
+                "grounded": True,
+                "data_source": "postgres",
+            }
+        tid = truck["id"]
+        driver_rows = await pgdb.find_all("drivers", {"company_id": company_id, "assigned_truck_id": tid}, limit=50)
+        trip_rows = await pgdb.find_all("trips", {"company_id": company_id, "truck_id": tid}, order_by="start_date DESC", limit=5)
+        fuel_rows = await pgdb.find_all("fuel", {"company_id": company_id, "truck_id": tid}, order_by="date DESC", limit=5)
+        maintenance_rows = await pgdb.find_all("maintenance", {"company_id": company_id, "truck_id": tid}, order_by="date DESC", limit=5)
+        compliance_rows = await pgdb.find_all("compliance", {"company_id": company_id, "truck_id": tid}, order_by="expiry_date ASC", limit=50)
+        answer = (
+            f"{truck.get('reg_number', reg_query)} is {truck.get('status', 'unknown')}. "
+            f"Make/model: {(truck.get('make') or '-')} {(truck.get('model') or '-')}. "
+            f"Assigned drivers: {len(driver_rows)}. "
+            f"Trips recorded: {len(trip_rows)} recent shown. "
+            f"Fuel entries: {len(fuel_rows)} recent shown. "
+            f"Maintenance entries: {len(maintenance_rows)} recent shown. "
+            f"Compliance records: {len(compliance_rows)}."
+        )
+        return {
+            "answer": answer,
+            "report_type": "fleet",
+            "deterministic": True,
+            "grounded": True,
+            "data_source": "postgres",
+        }
+
+    # 3) Compliance / expired documents
     if re.search(r"\b(expired|overdue)\b.*\b(document|documents|compliance|insurance|puc|permit|fitness|rc)\b", p) \
        or re.search(r"\b(document|documents|compliance)\b.*\b(expired|overdue)\b", p):
         today = datetime.now(timezone.utc).date().isoformat()
