@@ -1,6 +1,4 @@
-"""YourFleetAI v2 backend — Postgres/Supabase edition.
-Same API surface, same seed data, same responses as the Mongo build.
-Multi-tenant via company_id scoping. JWT auth via bearer token.
+0lti-tenant via company_id scoping. JWT auth via bearer token.
 """
 import os
 import logging
@@ -8,7 +6,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response
 from starlette.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from pydantic import BaseModel
@@ -25,6 +23,7 @@ from models import (
 from auth import hash_password, verify_password, create_token, get_current_user
 from ai_service import claude_summary, gemini_flash
 import db as pgdb
+import storage
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
@@ -168,6 +167,128 @@ api.include_router(make_crud("contracts", "contracts", Contract))
 api.include_router(make_crud("contract_payments", "contract_payments", ContractPayment))
 api.include_router(make_crud("fastag", "fastag", FastagEntry))
 api.include_router(make_crud("compliance", "compliance", ComplianceDoc))
+
+
+# ============================================================
+# COMPLIANCE DOCUMENT FILE STORAGE
+# ============================================================
+@api.post("/compliance/{item_id}/upload")
+async def compliance_upload(
+    item_id: str,
+    file: UploadFile = File(...),
+    u: dict = Depends(get_current_user),
+):
+    """Upload the actual compliance PDF/image into the private Supabase bucket."""
+    doc = await pgdb.find_one("compliance", {"id": item_id, "company_id": u["company_id"]})
+    if not doc:
+        raise HTTPException(404, "Compliance document not found")
+
+    content_type = (file.content_type or "application/octet-stream").lower()
+    if content_type not in storage.ALLOWED_CONTENT_TYPES:
+        raise HTTPException(415, "Only PDF, JPEG, PNG, and WEBP files are allowed")
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "The uploaded file is empty")
+    if len(content) > storage.MAX_FILE_SIZE:
+        raise HTTPException(413, "File is larger than the 50 MB storage limit")
+
+    filename = file.filename or "document"
+    path = storage.make_path(
+        company_id=u["company_id"],
+        doc_type=doc.get("doc_type") or "other",
+        truck_id=doc.get("truck_id"),
+        driver_id=doc.get("driver_id"),
+        filename=filename,
+    )
+
+    try:
+        file_ref = await storage.upload(path, content, content_type)
+    except RuntimeError as exc:
+        log.exception("Compliance upload failed")
+        raise HTTPException(502, str(exc))
+
+    old_ref = doc.get("file_url")
+    updated = await pgdb.update(
+        "compliance",
+        {"id": item_id, "company_id": u["company_id"]},
+        {"file_url": file_ref, "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+
+    # Remove the previous private object only after the DB points to the new one.
+    if old_ref and old_ref != file_ref and old_ref.startswith("storage://"):
+        try:
+            await storage.delete(old_ref)
+        except Exception:
+            log.warning("Could not remove previous compliance file", exc_info=True)
+
+    return {
+        "ok": True,
+        "file_url": updated.get("file_url") if updated else file_ref,
+        "filename": filename,
+        "content_type": content_type,
+        "size": len(content),
+    }
+
+
+@api.get("/compliance/{item_id}/file")
+async def compliance_file(item_id: str, u: dict = Depends(get_current_user)):
+    """Return a private compliance file through the authenticated API."""
+    doc = await pgdb.find_one("compliance", {"id": item_id, "company_id": u["company_id"]})
+    if not doc:
+        raise HTTPException(404, "Compliance document not found")
+    ref = doc.get("file_url")
+    if not ref or not ref.startswith("storage://"):
+        raise HTTPException(404, "No uploaded file for this compliance document")
+
+    try:
+        content = await storage.download(ref)
+    except (RuntimeError, ValueError) as exc:
+        log.exception("Compliance download failed")
+        raise HTTPException(502, str(exc))
+
+    # The storage layer currently has no separate metadata table, so infer the
+    # content type from the stored path. This is enough for browser preview and
+    # will also be replaced by the original upload metadata in the next UI step.
+    lower = ref.lower()
+    if lower.endswith(".pdf"):
+        media_type = "application/pdf"
+    elif lower.endswith(".png"):
+        media_type = "image/png"
+    elif lower.endswith(".webp"):
+        media_type = "image/webp"
+    else:
+        media_type = "image/jpeg"
+
+    return Response(content=content, media_type=media_type, headers={
+        "Content-Disposition": "inline",
+        "Cache-Control": "private, no-store",
+    })
+
+
+@api.delete("/compliance/{item_id}/file")
+async def compliance_file_delete(item_id: str, u: dict = Depends(get_current_user)):
+    """Delete only the uploaded file, keeping the compliance metadata record."""
+    doc = await pgdb.find_one("compliance", {"id": item_id, "company_id": u["company_id"]})
+    if not doc:
+        raise HTTPException(404, "Compliance document not found")
+    ref = doc.get("file_url")
+    if not ref or not ref.startswith("storage://"):
+        return {"ok": True, "file_url": None}
+
+    try:
+        await storage.delete(ref)
+    except (RuntimeError, ValueError) as exc:
+        log.exception("Compliance file delete failed")
+        raise HTTPException(502, str(exc))
+
+    await pgdb.update(
+        "compliance",
+        {"id": item_id, "company_id": u["company_id"]},
+        {"file_url": None, "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+    return {"ok": True, "file_url": None}
+
 api.include_router(make_crud("customers", "customers", Customer))
 api.include_router(make_crud("other_income", "other_income", OtherIncome))
 api.include_router(make_crud("other_expense", "other_expense", OtherExpense))
