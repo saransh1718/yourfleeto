@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional
+import json
 
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response
 from starlette.middleware.cors import CORSMiddleware
@@ -23,6 +24,10 @@ from models import (
 )
 from auth import hash_password, verify_password, create_token, get_current_user
 from ai_service import claude_summary, gemini_flash
+from fleet_ai import (
+    build_fleet_context, extract_registration, wants_pdf, looks_like_document_pack,
+    report_kind, build_fleet_report_pdf, _title,
+)
 import db as pgdb
 import storage
 
@@ -837,54 +842,102 @@ def generate_compliance_pdf(truck, docs):
 
 @api.post("/ai/quick_alert")
 async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
-    prompt_text = body.prompt or "Give me a quick fleet ops tip"
-    lower = prompt_text.lower()
+    """Fleet-aware natural-language assistant.
 
-    wants_pdf = any(k in lower for k in ["pdf", "document", "report", "download"])
+    Every answer is grounded in company-scoped Postgres data. PDF requests are
+    handled server-side: document-pack requests merge the real private files,
+    while other requests generate a verified fleet report from the same facts.
+    """
+    prompt_text = (body.prompt or "Give me a quick fleet ops tip").strip()
+    if not prompt_text:
+        prompt_text = "Give me a quick fleet ops tip"
 
-    if wants_pdf:
-        match = re.search(r"[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,2}\s?\d{3,4}", prompt_text.upper())
-        if match:
-            reg_query = match.group(0).replace(" ", "")
-            trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]})
-            truck = next((t for t in trucks if t["reg_number"].replace(" ", "").upper() == reg_query), None)
-
-            if not truck:
-                return {"answer": f"I couldn't find a truck matching '{reg_query}'. Please check the registration number and try again."}
-
-            docs = await pgdb.find_all("compliance", {"company_id": u["company_id"], "truck_id": truck["id"]})
-            if not docs:
-                return {"answer": f"No compliance documents found for {truck['reg_number']} yet."}
-
-            pdf_bytes, included, missing = await generate_compliance_document_pack(truck, docs)
-            pdf_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
-
-            answer = (
-                f"Here's the complete document pack for {truck['reg_number']} — "
-                f"{len(included)} actual document(s) included."
-            )
-            if not included:
-                answer = (
-                    f"I found {len(docs)} compliance record(s) for {truck['reg_number']}, "
-                    "but no uploaded document files are available yet."
-                )
-            if missing:
-                answer += f" {len(missing)} document record(s) are missing an uploaded file or could not be retrieved."
-
-            return {
-                "answer": answer,
-                "pdf_base64": pdf_b64,
-                "pdf_filename": f"document_pack_{truck['reg_number']}.pdf",
-            }
-        else:
-            return {"answer": "Please tell me the truck's registration number (e.g. MH12AB1234) so I can generate the PDF report."}
-
-    system = "You are the on-call AI ops assistant for an Indian trucking business. Reply in 1-2 tight sentences. You do not have the ability to send emails or WhatsApp messages — never claim to."
     try:
-        text = await gemini_flash(system, prompt_text, f"gemini-{u['company_id']}")
+        context = await build_fleet_context(prompt_text, u["company_id"])
+    except Exception as exc:
+        log.exception("Could not build fleet AI context")
+        raise HTTPException(500, f"Fleet data lookup failed: {exc}")
+
+    reg_query = extract_registration(prompt_text)
+    target = context.get("target", {}).get("truck") if context.get("target") else None
+    pdf_requested = wants_pdf(prompt_text)
+    kind = report_kind(prompt_text)
+
+    # Existing, working feature: merge the real private compliance files for a
+    # specific truck. This is intentionally separate from the generic report
+    # path so the AI never fabricates or reproduces document contents.
+    if pdf_requested and reg_query and looks_like_document_pack(prompt_text):
+        trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]}, limit=500)
+        truck = next((t for t in trucks if t.get("reg_number", "").replace(" ", "").upper() == reg_query), None)
+        if not truck:
+            return {"answer": f"I couldn't find a truck matching '{reg_query}'. Please check the registration number."}
+
+        docs = await pgdb.find_all("compliance", {"company_id": u["company_id"], "truck_id": truck["id"]}, order_by="expiry_date ASC", limit=200)
+        if not docs:
+            return {"answer": f"No compliance records exist for {truck['reg_number']} yet."}
+
+        pdf_bytes, included, missing = await generate_compliance_document_pack(truck, docs)
+        answer = (
+            f"Here's the complete document pack for {truck['reg_number']} — "
+            f"{len(included)} actual document(s) included."
+        )
+        if not included:
+            answer = f"I found {len(docs)} compliance record(s) for {truck['reg_number']}, but no uploaded document files are available yet."
+        if missing:
+            answer += f" {len(missing)} document record(s) are missing an uploaded file or could not be retrieved."
+
+        return {
+            "answer": answer,
+            "pdf_base64": base64.b64encode(pdf_bytes).decode("utf-8"),
+            "pdf_filename": f"document_pack_{truck['reg_number']}.pdf",
+            "report_type": "document_pack",
+        }
+
+    # For every other question, let Gemini understand the user's language but
+    # force it to answer from verified company-scoped facts supplied below.
+    context_json = json.dumps(context, ensure_ascii=False, default=str)
+    # Avoid pathological prompts on very large fleets while retaining the most
+    # useful server-side summaries and recent/targeted records.
+    if len(context_json) > 90000:
+        context_json = context_json[:90000] + "\n[Context truncated by server]"
+
+    system = (
+        "You are YourFleetO Fleet AI, the internal operations assistant for an Indian trucking company. "
+        "Answer questions about trucks, drivers, trips, fuel, mileage, maintenance, compliance, permits, "
+        "insurance, PUC, fitness, Fastag, contracts, customers, invoices, income, expenses, profitability, "
+        "and fleet operations. Use ONLY the verified fleet data in the context. Never invent a number, date, "
+        "document, truck, driver, or financial figure. If the requested fact is not present, say so clearly. "
+        "When the user asks for analysis, calculate from the supplied data when possible and explain the basis. "
+        "When the user asks for a list, give a concise useful list. Use Indian English and INR ₹ formatting. "
+        "Do not claim to send WhatsApp/email or perform actions that the API has not performed."
+    )
+    prompt = (
+        f"User request:\n{prompt_text}\n\n"
+        f"Detected report category: {kind}\n"
+        f"Fleet data (already company-scoped by the server):\n{context_json}"
+    )
+    try:
+        text = await gemini_flash(system, prompt, f"gemini-fleet-{u['company_id']}")
     except Exception as e:
+        log.exception("Gemini fleet AI failed")
         raise HTTPException(500, f"Gemini failed: {e}")
-    return {"answer": text}
+
+    result = {"answer": text, "report_type": kind}
+
+    if pdf_requested:
+        title = _title(prompt_text, kind, target)
+        try:
+            pdf_bytes = build_fleet_report_pdf(title, text, context, kind)
+            result.update({
+                "pdf_base64": base64.b64encode(pdf_bytes).decode("utf-8"),
+                "pdf_filename": f"yourfleeto_{kind}_report.pdf",
+            })
+        except Exception as exc:
+            log.exception("Fleet report PDF generation failed")
+            # The answer is still useful even if PDF rendering fails.
+            result["pdf_error"] = str(exc)
+
+    return result
 
 # ============================================================
 # PUBLIC TRACKING
