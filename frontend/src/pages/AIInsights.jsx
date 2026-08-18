@@ -17,6 +17,7 @@ export default function AIInsights() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [pdfData, setPdfData] = useState(null);
+  const [reportType, setReportType] = useState("");
 
   useEffect(() => {
     api.get("/ai/truck_profitability").then(r => setProfitability(r.data));
@@ -53,11 +54,13 @@ export default function AIInsights() {
   try {
     const { data } = await api.post("/ai/quick_alert", { prompt: q });
     setAnswer(data.answer);
+    setReportType(data.report_type || "");
     speak(data.answer);
     if (data.pdf_base64) {
       setPdfData({ base64: data.pdf_base64, filename: data.pdf_filename });
     } else {
       setPdfData(null);
+      setReportType(data.report_type || "");
     }
   }
   catch { toast.error("Gemini failed"); }
@@ -112,7 +115,7 @@ const downloadPdf = () => {
     <div>
       <PageHeader
         title="AI Insights"
-        subtitle="Claude Sonnet 4.6 + Gemini 3 Flash powering business intelligence for your fleet."
+        subtitle="Ask anything about your fleet. YourFleetO AI answers from your live company data and can generate PDF reports or document packs."
         testId="insights-header"
         action={<Button onClick={generate} disabled={loading} data-testid="ai-generate-summary-btn"><Sparkles className="w-4 h-4 mr-2" /> {loading ? "Thinking…" : "Monthly Summary"}</Button>}
       />
@@ -177,8 +180,31 @@ const downloadPdf = () => {
         <div className="text-[11px] font-mono-tab text-muted-foreground uppercase tracking-widest flex items-center gap-2">
           <TrendingUp className="w-3 h-3 text-secondary-foreground" /> Ask fleet AI · Gemini 3 Flash
         </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {[
+            "Which trucks have expired documents?",
+            "Which truck is most profitable?",
+            "Show my recent maintenance costs",
+            "Give me a fleet compliance report PDF",
+            "Give me all documents of my truck",
+          ].map((q) => (
+            <button
+              key={q}
+              type="button"
+              onClick={() => { setPrompt(q); askGemini(q); }}
+              className="text-[11px] px-2.5 py-1.5 border border-border rounded-sm hover:bg-muted transition-colors"
+            >
+              {q}
+            </button>
+          ))}
+        </div>
         <div className="mt-3 flex gap-2">
-          <Input value={prompt} onChange={(e) => setPrompt(e.target.value)} data-testid="gemini-prompt-input" />
+          <Input
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Ask anything about your fleet — or ask for a PDF report"
+            data-testid="gemini-prompt-input"
+          />
           <Button
             type="button"
             variant="outline"
@@ -207,11 +233,18 @@ const downloadPdf = () => {
         <Volume2 className={`w-4 h-4 ${speaking ? "text-primary animate-pulse" : ""}`} />
       </Button>
     </div>
-    {pdfData && (
-      <Button onClick={downloadPdf} className="mt-2" data-testid="download-pdf-btn">
-        📄 Download {pdfData.filename}
-      </Button>
-    )}
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {reportType && (
+        <span className="text-[10px] uppercase tracking-widest text-muted-foreground border border-border px-2 py-1 rounded-sm">
+          {reportType.replaceAll("_", " ")}
+        </span>
+      )}
+      {pdfData && (
+        <Button onClick={downloadPdf} data-testid="download-pdf-btn">
+          📄 Download {pdfData.filename}
+        </Button>
+      )}
+    </div>
   </div>
 )}
       </div>
