@@ -3,13 +3,17 @@ import api from "@/lib/api";
 import CrudTable from "@/components/CrudTable";
 import { PageHeader } from "@/components/Shared";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Eye, Trash2, FileText } from "lucide-react";
+import { toast } from "sonner";
 
 export default function Compliance() {
   const [trucks, setTrucks] = useState([]);
   const [drivers, setDrivers] = useState([]);
+
   useEffect(() => {
-    api.get("/trucks").then(r => setTrucks(r.data));
-    api.get("/drivers").then(r => setDrivers(r.data));
+    api.get("/trucks").then(r => setTrucks(r.data)).catch(() => setTrucks([]));
+    api.get("/drivers").then(r => setDrivers(r.data)).catch(() => setDrivers([]));
   }, []);
 
   const urgency = (expiry) => {
@@ -21,9 +25,80 @@ export default function Compliance() {
     return <Badge variant="outline" className="border-green-500/40 text-green-600">{days}d</Badge>;
   };
 
+  const openDocument = async (row) => {
+    try {
+      const response = await api.get(`/compliance/${row.id}/file`, { responseType: "blob" });
+      const blob = new Blob([response.data], { type: response.headers["content-type"] || "application/pdf" });
+      const url = window.URL.createObjectURL(blob);
+      const tab = window.open(url, "_blank", "noopener,noreferrer");
+
+      if (!tab) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${row.doc_type || "compliance"}-${row.number || row.id}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Unable to open document");
+    }
+  };
+
+  const deleteDocument = async (row) => {
+    if (!window.confirm("Delete the uploaded file? The compliance record will remain.")) return;
+
+    try {
+      await api.delete(`/compliance/${row.id}/file`);
+      toast.success("Document deleted");
+      window.dispatchEvent(new CustomEvent("compliance:refresh"));
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Unable to delete document");
+    }
+  };
+
+  const documentActions = (value, row) => {
+    if (!value) {
+      return <span className="text-xs text-muted-foreground">Not uploaded</span>;
+    }
+
+    return (
+      <div className="flex items-center gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => openDocument(row)}
+          className="h-8 px-2"
+          title="View document"
+          data-testid={`compliance-view-${row.id}`}
+        >
+          <Eye className="w-4 h-4 mr-1" />
+          View
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => deleteDocument(row)}
+          className="h-8 w-8"
+          title="Delete uploaded file"
+          data-testid={`compliance-file-delete-${row.id}`}
+        >
+          <Trash2 className="w-4 h-4 text-destructive" />
+        </Button>
+      </div>
+    );
+  };
+
   return (
     <div>
-      <PageHeader title="Compliance Vault" subtitle="Store & auto-alert on RC, Insurance, PUC, Permit, Fitness, License expiries." testId="compliance-header" />
+      <PageHeader
+        title="Compliance Vault"
+        subtitle="Store & auto-alert on RC, Insurance, PUC, Permit, Fitness, License expiries."
+        testId="compliance-header"
+      />
+
       <CrudTable
         endpoint="compliance"
         title="Document"
@@ -36,6 +111,13 @@ export default function Compliance() {
           { key: "number", label: "Document Number" },
           { key: "issue_date", label: "Issue Date", type: "date" },
           { key: "expiry_date", label: "Expiry Date", type: "date", required: true },
+          {
+            key: "file",
+            label: "Upload Document",
+            type: "file",
+            accept: ".pdf,.jpg,.jpeg,.png,.webp",
+            full: true,
+          },
           { key: "notes", label: "Notes", type: "textarea", full: true },
         ]}
         columns={[
@@ -44,6 +126,7 @@ export default function Compliance() {
           { key: "number", label: "Number" },
           { key: "expiry_date", label: "Expires" },
           { key: "expiry_date", label: "Status", render: urgency },
+          { key: "file_url", label: "Document", render: documentActions },
         ]}
       />
     </div>
