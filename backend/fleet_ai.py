@@ -7,15 +7,18 @@ company before being sent to the model or placed in a PDF.
 from __future__ import annotations
 
 import io
+import os
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, LongTable, TableStyle
 from xml.sax.saxutils import escape
 
 
@@ -527,24 +530,153 @@ async def deterministic_fleet_answer(prompt: str, company_id: str) -> Optional[D
     return None
 
 
-def build_fleet_report_pdf(title: str, answer: str, context: Dict[str, Any], kind: str) -> bytes:
-    """Create a readable fleet report from AI findings + verified DB rows."""
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=16*mm, leftMargin=16*mm,
-                            topMargin=16*mm, bottomMargin=16*mm)
-    styles = getSampleStyleSheet()
-    elements = [
-        Paragraph("YOURFLEETO", styles["Title"]),
-        Spacer(1, 5),
-        Paragraph(title, styles["Heading2"]),
-        Spacer(1, 6),
-        Paragraph(f"Generated {datetime.now(timezone.utc).strftime('%d %b %Y, %H:%M UTC')}", styles["BodyText"]),
-        Spacer(1, 14),
-        Paragraph("AI Summary", styles["Heading3"]),
-        Spacer(1, 5),
-        Paragraph(escape(answer or "No summary available.").replace("\n", "<br/>"), styles["BodyText"]),
-        Spacer(1, 14),
+def _register_pdf_fonts() -> tuple[str, str]:
+    """Register a Unicode font so ₹, arrows and other fleet-report glyphs render correctly."""
+    candidates = [
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+         "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
     ]
+    for regular, bold in candidates:
+        if os.path.exists(regular) and os.path.exists(bold):
+            try:
+                pdfmetrics.registerFont(TTFont("YourFleetUnicode", regular))
+                pdfmetrics.registerFont(TTFont("YourFleetUnicode-Bold", bold))
+                return "YourFleetUnicode", "YourFleetUnicode-Bold"
+            except Exception:
+                continue
+    return "Helvetica", "Helvetica-Bold"
+
+
+def _inline_markdown(text: Any) -> str:
+    """Convert the small Markdown subset used by Gemini into ReportLab markup."""
+    value = escape(str(text if text is not None else "-"))
+    value = re.sub(r"```+", "", value)
+    value = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", value)
+    value = re.sub(r"__(.+?)__", r"<b>\1</b>", value)
+    value = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<i>\1</i>", value)
+    value = re.sub(r"(?<!_)_([^_]+?)_(?!_)", r"<i>\1</i>", value)
+    value = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", value)
+    return value
+
+
+def _split_markdown_table_row(line: str) -> List[str]:
+    line = line.strip().strip("|")
+    return [cell.strip() for cell in line.split("|")]
+
+
+def _is_markdown_table_separator(line: str) -> bool:
+    cells = _split_markdown_table_row(line)
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in cells)
+
+
+def _answer_flowables(answer: str, styles: Dict[str, ParagraphStyle]) -> List[Any]:
+    """Render Gemini Markdown cleanly instead of printing raw **, | and --- tokens."""
+    lines = (answer or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    elements: List[Any] = []
+    i = 0
+
+    while i < len(lines):
+        raw = lines[i].strip()
+        if not raw or raw in {"---", "***", "___"}:
+            i += 1
+            continue
+
+        if "|" in raw and i + 1 < len(lines) and _is_markdown_table_separator(lines[i + 1]):
+            table_rows: List[List[Any]] = []
+            header = _split_markdown_table_row(raw)
+            table_rows.append([
+                Paragraph(_inline_markdown(c), styles["ReportTableHeader"]) for c in header
+            ])
+            i += 2
+            while i < len(lines) and "|" in lines[i].strip() and lines[i].strip():
+                cells = _split_markdown_table_row(lines[i])
+                cells = (cells + ["-"] * len(header))[:len(header)]
+                table_rows.append([
+                    Paragraph(_inline_markdown(c), styles["ReportTableCell"]) for c in cells
+                ])
+                i += 1
+
+            page_width = A4[0] - 32 * mm
+            widths = [page_width / max(1, len(header))] * len(header)
+            table = LongTable(table_rows, colWidths=widths, repeatRows=1, hAlign="LEFT")
+            table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#111827")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+                 [colors.white, colors.HexColor("#F8FAFC")]),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            elements.extend([table, Spacer(1, 8)])
+            continue
+
+        heading = re.match(r"^(#{1,4})\s+(.+)$", raw)
+        if heading:
+            level = len(heading.group(1))
+            style_key = {1: "ReportH1", 2: "ReportH2", 3: "ReportH3", 4: "ReportH4"}[level]
+            elements.append(Paragraph(_inline_markdown(heading.group(2)), styles[style_key]))
+            i += 1
+            continue
+
+        bullet = re.match(r"^(?:[-*•]\s+|\d+[.)]\s+)(.+)$", raw)
+        if bullet:
+            elements.append(Paragraph(f"• {_inline_markdown(bullet.group(1))}", styles["ReportBullet"]))
+            i += 1
+            continue
+
+        elements.append(Paragraph(_inline_markdown(raw), styles["ReportBody"]))
+        i += 1
+
+    return elements
+
+
+def build_fleet_report_pdf(title: str, answer: str, context: Dict[str, Any], kind: str) -> bytes:
+    """Create a clean, Unicode-safe fleet report from AI findings + verified DB rows."""
+    font_name, bold_font = _register_pdf_fonts()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
+        topMargin=18 * mm, bottomMargin=18 * mm, title=title, author="YourFleetO",
+    )
+
+    base = getSampleStyleSheet()
+    styles = {
+        "ReportH1": ParagraphStyle("ReportH1", parent=base["Heading1"], fontName=bold_font,
+            fontSize=16, leading=20, spaceBefore=4, spaceAfter=8, textColor=colors.HexColor("#111827")),
+        "ReportH2": ParagraphStyle("ReportH2", parent=base["Heading2"], fontName=bold_font,
+            fontSize=13, leading=17, spaceBefore=8, spaceAfter=6, textColor=colors.HexColor("#111827")),
+        "ReportH3": ParagraphStyle("ReportH3", parent=base["Heading3"], fontName=bold_font,
+            fontSize=11, leading=14, spaceBefore=7, spaceAfter=4, textColor=colors.HexColor("#1F2937")),
+        "ReportH4": ParagraphStyle("ReportH4", parent=base["Heading4"], fontName=bold_font,
+            fontSize=10, leading=13, spaceBefore=5, spaceAfter=3, textColor=colors.HexColor("#374151")),
+        "ReportBody": ParagraphStyle("ReportBody", parent=base["BodyText"], fontName=font_name,
+            fontSize=9.2, leading=13.5, spaceAfter=4, textColor=colors.HexColor("#1F2937")),
+        "ReportBullet": ParagraphStyle("ReportBullet", parent=base["BodyText"], fontName=font_name,
+            fontSize=9.2, leading=13.5, leftIndent=10, firstLineIndent=-6, spaceAfter=3,
+            textColor=colors.HexColor("#1F2937")),
+        "ReportMeta": ParagraphStyle("ReportMeta", parent=base["BodyText"], fontName=font_name,
+            fontSize=8, leading=11, textColor=colors.HexColor("#6B7280")),
+        "ReportTableHeader": ParagraphStyle("ReportTableHeader", parent=base["BodyText"], fontName=bold_font,
+            fontSize=7.5, leading=9, textColor=colors.white),
+        "ReportTableCell": ParagraphStyle("ReportTableCell", parent=base["BodyText"], fontName=font_name,
+            fontSize=7.4, leading=9.5, textColor=colors.HexColor("#111827")),
+    }
+
+    elements: List[Any] = [
+        Paragraph("YOURFLEETO", ParagraphStyle("Brand", parent=base["Title"], fontName=bold_font,
+            fontSize=20, leading=23, textColor=colors.HexColor("#F97316"), spaceAfter=3)),
+        Paragraph(_inline_markdown(title), styles["ReportH1"]),
+        Paragraph(f"Generated {datetime.now(timezone.utc).strftime('%d %b %Y, %H:%M UTC')}",
+                  styles["ReportMeta"]),
+        Spacer(1, 10),
+    ]
+    elements.extend(_answer_flowables(answer, styles))
 
     rows = _rows_for_pdf(context, kind)
     if rows:
@@ -559,20 +691,37 @@ def build_fleet_report_pdf(title: str, answer: str, context: Dict[str, Any], kin
             "accounting": ["Invoice", "Issue", "Due", "Total", "Status"],
             "finance": ["Registration", "Status", "Make", "Model"],
         }.get(kind, ["Item"] * len(rows[0]))
-        table_data = [headers] + [list(map(str, row)) for row in rows[:120]]
-        table = Table(table_data, repeatRows=1, colWidths=None)
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f97316")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("GRID", (0, 0), (-1, -1), 0.35, colors.grey),
-            ("FONTSIZE", (0, 0), (-1, -1), 7),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-            ("TOPPADDING", (0, 0), (-1, 0), 6),
-        ]))
-        elements += [Paragraph("Verified Fleet Data", styles["Heading3"]), Spacer(1, 5), table]
 
-    doc.build(elements)
+        table_data = [[Paragraph(_inline_markdown(h), styles["ReportTableHeader"]) for h in headers]]
+        for row in rows[:120]:
+            table_data.append([Paragraph(_inline_markdown(cell), styles["ReportTableCell"]) for cell in row])
+
+        page_width = A4[0] - 32 * mm
+        col_widths = [page_width / max(1, len(headers))] * len(headers)
+        verified = LongTable(table_data, repeatRows=1, colWidths=col_widths, hAlign="LEFT")
+        verified.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#111827")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+             [colors.white, colors.HexColor("#F8FAFC")]),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        elements.extend([Spacer(1, 8), Paragraph("Verified Fleet Data", styles["ReportH2"]), verified])
+
+    def _footer(canvas, doc_obj):
+        canvas.saveState()
+        canvas.setFont(font_name, 7)
+        canvas.setFillColor(colors.HexColor("#6B7280"))
+        canvas.drawString(16 * mm, 9 * mm, "YourFleetO • Fleet Operations")
+        canvas.drawRightString(A4[0] - 16 * mm, 9 * mm, f"Page {doc_obj.page}")
+        canvas.restoreState()
+
+    doc.build(elements, onFirstPage=_footer, onLaterPages=_footer)
     buffer.seek(0)
     return buffer.read()
+
