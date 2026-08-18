@@ -1,8 +1,11 @@
 """Private Supabase Storage helpers for YourFleetO compliance documents.
 
-Uses the Supabase server-side secret key only through the `apikey` header.
-New Supabase `sb_secret_...` keys are NOT JWTs, so they must not be sent as
-`Authorization: Bearer ...`.
+The backend should use the legacy Supabase `service_role` JWT key here.
+For that key Supabase Storage expects both:
+  - apikey: <service_role JWT>
+  - Authorization: Bearer <service_role JWT>
+
+Keep the key only in Render environment variables.
 """
 import asyncio
 import os
@@ -25,16 +28,16 @@ def _config():
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
     if not url or not key:
-        raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required")
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required"
+        )
     return url, key
 
 
 def _headers(key: str, content_type: Optional[str] = None):
-    # IMPORTANT:
-    # Supabase's new sb_secret_* keys are not JWTs. They must be supplied
-    # through `apikey`, not `Authorization: Bearer ...`.
     headers = {
         "apikey": key,
+        "Authorization": f"Bearer {key}",
     }
     if content_type:
         headers["Content-Type"] = content_type
