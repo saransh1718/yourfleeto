@@ -18,6 +18,7 @@ export default function AIInsights() {
   const [speaking, setSpeaking] = useState(false);
   const [pdfData, setPdfData] = useState(null);
   const [reportType, setReportType] = useState("");
+  const [dataSource, setDataSource] = useState("");
 
   useEffect(() => {
     api.get("/ai/truck_profitability").then(r => setProfitability(r.data));
@@ -61,6 +62,7 @@ export default function AIInsights() {
     } else {
       setPdfData(null);
       setReportType(data.report_type || "");
+      setDataSource(data.data_source || (data.grounded ? "verified fleet data" : "AI analysis"));
     }
   }
   catch { toast.error("Gemini failed"); }
@@ -240,6 +242,11 @@ const downloadPdf = () => {
       {reportType && (
         <span className="text-[10px] uppercase tracking-widest text-muted-foreground border border-border px-2 py-1 rounded-sm">
           {reportType.replaceAll("_", " ")}
+        </span>
+      )}
+      {dataSource && (
+        <span className="text-[10px] uppercase tracking-widest text-muted-foreground border border-border px-2 py-1 rounded-sm">
+          {dataSource === "postgres" ? "✓ Verified from live database" : dataSource}
         </span>
       )}
       {pdfData && (
