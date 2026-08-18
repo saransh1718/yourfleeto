@@ -709,34 +709,126 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from pypdf import PdfReader, PdfWriter
+from PIL import Image
+
+
+def _build_pack_cover(truck, included, missing):
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=18*mm, leftMargin=18*mm,
+                            topMargin=18*mm, bottomMargin=18*mm)
+    styles = getSampleStyleSheet()
+    elements = [
+        Paragraph("YOURFLEETO", styles["Title"]),
+        Spacer(1, 8),
+        Paragraph(f"Complete Truck Document Pack — {truck.get('reg_number', '-')}", styles["Heading2"]),
+        Spacer(1, 12),
+    ]
+    details = [
+        ["Truck Registration", truck.get("reg_number") or "-"],
+        ["Generated", datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")],
+        ["Documents Included", str(len(included))],
+        ["Documents Missing", str(len(missing))],
+    ]
+    info = Table(details, colWidths=[130, 320])
+    info.setStyle(TableStyle([
+        ("GRID",(0,0),(-1,-1),0.5,colors.grey),
+        ("FONTNAME",(0,0),(0,-1),"Helvetica-Bold"),
+        ("FONTSIZE",(0,0),(-1,-1),9),
+        ("BOTTOMPADDING",(0,0),(-1,-1),7),
+        ("TOPPADDING",(0,0),(-1,-1),7),
+    ]))
+    elements += [info, Spacer(1, 16), Paragraph("Document Index", styles["Heading3"]), Spacer(1, 6)]
+    rows = [["#", "Document", "Number", "Expiry", "Status"]]
+    for i, item in enumerate(included, 1):
+        d = item["doc"]
+        rows.append([str(i), (d.get("doc_type") or "Other").upper(), d.get("number") or "-",
+                     d.get("expiry_date") or "-", "Included"])
+    for i, item in enumerate(missing, len(included)+1):
+        d = item["doc"]
+        rows.append([str(i), (d.get("doc_type") or "Other").upper(), d.get("number") or "-",
+                     d.get("expiry_date") or "-", "File not uploaded"])
+    table = Table(rows, colWidths=[28,100,125,100,117])
+    table.setStyle(TableStyle([
+        ("BACKGROUND",(0,0),(-1,0),colors.HexColor("#f97316")),
+        ("TEXTCOLOR",(0,0),(-1,0),colors.white),
+        ("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),
+        ("GRID",(0,0),(-1,-1),0.5,colors.grey),
+        ("FONTSIZE",(0,0),(-1,-1),8),
+        ("VALIGN",(0,0),(-1,-1),"MIDDLE"),
+        ("BOTTOMPADDING",(0,0),(-1,0),7),
+        ("TOPPADDING",(0,0),(-1,0),7),
+    ]))
+    elements.append(table)
+    if missing:
+        elements += [Spacer(1, 14), Paragraph(
+            "Some compliance records do not have an uploaded file. They are listed above but are not appended.",
+            styles["BodyText"])]
+    doc.build(elements)
+    return buffer.getvalue()
+
+
+def _image_to_pdf(image_bytes):
+    image = Image.open(io.BytesIO(image_bytes))
+    if image.mode not in ("RGB", "L"):
+        image = image.convert("RGB")
+    out = io.BytesIO()
+    image.save(out, format="PDF", resolution=150.0)
+    return out.getvalue()
+
+
+async def generate_compliance_document_pack(truck, docs):
+    included, missing = [], []
+    for d in docs:
+        ref = d.get("file_url")
+        if not ref or not ref.startswith("storage://"):
+            missing.append({"doc": d, "reason": "File not uploaded"})
+            continue
+        try:
+            content = await storage.download(ref)
+            if not content:
+                raise RuntimeError("Stored file is empty")
+            lower = ref.lower()
+            if lower.endswith(".pdf"):
+                pdf_bytes = content
+            elif lower.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                pdf_bytes = _image_to_pdf(content)
+            else:
+                raise RuntimeError("Unsupported stored file format")
+            included.append({"doc": d, "pdf_bytes": pdf_bytes})
+        except Exception as exc:
+            log.warning("Could not include compliance file %s: %s", d.get("id"), exc, exc_info=True)
+            missing.append({"doc": d, "reason": "File could not be retrieved"})
+
+    writer = PdfWriter()
+    for page in PdfReader(io.BytesIO(_build_pack_cover(truck, included, missing))).pages:
+        writer.add_page(page)
+    for item in included:
+        for page in PdfReader(io.BytesIO(item["pdf_bytes"])).pages:
+            writer.add_page(page)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue(), included, missing
+
 
 def generate_compliance_pdf(truck, docs):
+    """Backward-compatible metadata-only compliance report."""
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=A4)
     styles = getSampleStyleSheet()
-    elements = []
-
-    elements.append(Paragraph(f"Compliance Report — {truck['reg_number']}", styles["Title"]))
-    elements.append(Spacer(1, 12))
-
+    elements = [Paragraph(f"Compliance Report — {truck['reg_number']}", styles["Title"]),
+                Spacer(1, 12)]
     table_data = [["Doc Type", "Number", "Issue Date", "Expiry Date"]]
     for d in docs:
-        table_data.append([
-            d.get("doc_type", "-").upper(),
-            d.get("number") or "-",
-            d.get("issue_date") or "-",
-            d.get("expiry_date") or "-",
-        ])
-
-    table = Table(table_data, colWidths=[100, 140, 100, 100])
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f97316")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 8),
-    ]))
+        table_data.append([(d.get("doc_type") or "-").upper(), d.get("number") or "-",
+                           d.get("issue_date") or "-", d.get("expiry_date") or "-"])
+    table = Table(table_data, colWidths=[100,140,100,100])
+    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#f97316")),
+                               ("TEXTCOLOR",(0,0),(-1,0),colors.white),
+                               ("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),
+                               ("GRID",(0,0),(-1,-1),0.5,colors.grey),
+                               ("FONTSIZE",(0,0),(-1,-1),9)]))
     elements.append(table)
     doc.build(elements)
     buffer.seek(0)
@@ -764,13 +856,25 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
             if not docs:
                 return {"answer": f"No compliance documents found for {truck['reg_number']} yet."}
 
-            pdf_bytes = generate_compliance_pdf(truck, docs)
+            pdf_bytes, included, missing = await generate_compliance_document_pack(truck, docs)
             pdf_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
 
+            answer = (
+                f"Here's the complete document pack for {truck['reg_number']} — "
+                f"{len(included)} actual document(s) included."
+            )
+            if not included:
+                answer = (
+                    f"I found {len(docs)} compliance record(s) for {truck['reg_number']}, "
+                    "but no uploaded document files are available yet."
+                )
+            if missing:
+                answer += f" {len(missing)} document record(s) are missing an uploaded file or could not be retrieved."
+
             return {
-                "answer": f"Here's the compliance report for {truck['reg_number']} — {len(docs)} document(s) found.",
+                "answer": answer,
                 "pdf_base64": pdf_b64,
-                "pdf_filename": f"compliance_{truck['reg_number']}.pdf",
+                "pdf_filename": f"document_pack_{truck['reg_number']}.pdf",
             }
         else:
             return {"answer": "Please tell me the truck's registration number (e.g. MH12AB1234) so I can generate the PDF report."}
