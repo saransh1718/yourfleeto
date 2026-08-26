@@ -6,6 +6,8 @@ import logging
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional
+import re
+from calendar import monthrange
 import json
 
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response
@@ -32,12 +34,39 @@ import db as pgdb
 import storage
 from fleet_intelligence import build_fleet_intelligence
 from fleet_analytics import build_fleet_analytics, analytics_for_prompt
+from fleet_comparative import build_comparative_analytics
+from trip_profitability import build_trip_profitability
+from report_automation import build_account_report, start_scheduler, stop_scheduler
+from period_report import build_period_snapshot
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("yourfleetai")
+
+
+class ReportRangeRequest(BaseModel):
+    report_type: str = "account"
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+
+
+def _date_range_from_prompt(prompt: str):
+    """Recognise ISO date ranges and common relative periods without guessing."""
+    p = (prompt or "").lower()
+    dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", prompt or "")
+    if len(dates) >= 2:
+        return dates[0], dates[1]
+    today = datetime.now(timezone.utc).date()
+    if "last 30 days" in p:
+        return (today - timedelta(days=29)).isoformat(), today.isoformat()
+    if "this month" in p:
+        return today.replace(day=1).isoformat(), today.isoformat()
+    if "last month" in p:
+        first = today.replace(day=1); last = first - timedelta(days=1)
+        return last.replace(day=1).isoformat(), last.isoformat()
+    return None, None
 
 
 # ============================================================
@@ -862,6 +891,37 @@ async def fleet_analytics(u: dict = Depends(get_current_user)):
         raise HTTPException(500, f"Fleet analytics failed: {exc}")
 
 
+@api.get("/ai/comparative-analytics")
+async def comparative_analytics(start_date: Optional[str] = None, end_date: Optional[str] = None, u: dict = Depends(get_current_user)):
+    try:
+        return await build_comparative_analytics(u["company_id"], start_date, end_date)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@api.get("/ai/trip-profitability")
+async def trip_profitability(start_date: Optional[str] = None, end_date: Optional[str] = None, u: dict = Depends(get_current_user)):
+    return await build_trip_profitability(u["company_id"], start_date, end_date)
+
+
+@api.post("/ai/account-report")
+async def account_report(body: ReportRangeRequest, u: dict = Depends(get_current_user)):
+    report = await build_account_report(u["company_id"], body.start_date, body.end_date)
+    return {
+        "answer": report["answer"],
+        "report_type": body.report_type or "account",
+        "pdf_base64": base64.b64encode(report["pdf_bytes"]).decode("utf-8"),
+        "pdf_filename": "yourfleeto_account_report.pdf",
+    }
+
+
+@api.post("/ai/monthly-account-report")
+async def monthly_account_report(u: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).date(); first = today.replace(day=1); last = first - timedelta(days=1)
+    report = await build_account_report(u["company_id"], last.replace(day=1).isoformat(), last.isoformat())
+    return {"answer": report["answer"], "report_type": "monthly_account", "pdf_base64": base64.b64encode(report["pdf_bytes"]).decode("utf-8"), "pdf_filename": f"yourfleeto_account_report_{last.strftime('%Y_%m')}.pdf"}
+
+
 @api.post("/ai/quick_alert")
 async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     """Fleet-aware natural-language assistant.
@@ -886,6 +946,27 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
         return deterministic
 
     lower_prompt = prompt_text.lower()
+    range_start, range_end = _date_range_from_prompt(prompt_text)
+    period_snapshot = None
+    if range_start and range_end:
+        try:
+            period_snapshot = await build_period_snapshot(u["company_id"], range_start, range_end)
+        except Exception:
+            log.exception("Could not build date-range snapshot")
+    comparative = None
+    trip_profit = None
+    comparative_keywords = ("compare", "vs ", "versus", "month over month", "performance trend", "trend")
+    trip_profit_keywords = ("trip profitability", "trip profit", "profit per trip", "route profitability", "most profitable route")
+    if any(k in lower_prompt for k in comparative_keywords) or (range_start and range_end and any(k in lower_prompt for k in ("revenue", "profit", "expense", "fuel", "report", "account"))):
+        try:
+            comparative = await build_comparative_analytics(u["company_id"], range_start, range_end)
+        except Exception:
+            log.exception("Comparative analytics failed")
+    if any(k in lower_prompt for k in trip_profit_keywords):
+        try:
+            trip_profit = await build_trip_profitability(u["company_id"], range_start, range_end)
+        except Exception:
+            log.exception("Trip profitability analytics failed")
     intelligence_keywords = (
         "biggest problem", "biggest problems", "what needs my attention",
         "fleet health", "fleet risk", "fleet risks", "attention today",
@@ -957,6 +1038,12 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     # force it to answer from verified company-scoped facts supplied below.
     if intelligence is not None:
         context["fleet_intelligence"] = intelligence
+    if period_snapshot is not None:
+        context["requested_date_range"] = period_snapshot
+    if comparative is not None:
+        context["comparative_analytics"] = comparative
+    if trip_profit is not None:
+        context["trip_profitability"] = trip_profit
     if analytics is not None:
         # Pass a bounded, deterministic performance view to the LLM instead of
         # asking it to reconstruct cross-module metrics from raw rows.
@@ -975,7 +1062,7 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
         "document, truck, driver, or financial figure. If the requested fact is not present, say so clearly. "
         "When the user asks for analysis, calculate from the supplied data when possible and explain the basis. "
         "When the user asks for a list, give a concise useful list. Use Indian English and INR ₹ formatting. "
-        "Do not claim to send WhatsApp/email or perform actions that the API has not performed."
+        "When a requested date range is supplied, use the requested_date_range facts as the authoritative scope and do not mix figures from outside that range. Do not claim to send WhatsApp/email or perform actions that the API has not performed."
     )
     prompt = (
         f"User request:\n{prompt_text}\n\n"
@@ -1049,6 +1136,7 @@ async def root():
 @app.on_event("startup")
 async def startup():
     await pgdb.init_db()
+    start_scheduler()
     if await pgdb.find_one("users", {"email": "demo@yourfleetai.com"}):
         return
     now = datetime.now(timezone.utc)
@@ -1143,6 +1231,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
+    stop_scheduler()
     await pgdb.close_db()
 
 
