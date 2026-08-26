@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
   UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2,
-  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell
+  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell, FileBarChart
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +26,7 @@ const NAV = [
   { to: "/app/invoices", label: "Invoices", icon: Receipt },
   { to: "/app/customers", label: "Customers", icon: Building2 },
   { to: "/app/insights", label: "AI Insights", icon: Sparkles },
+  { to: "/app/reports", label: "Reports", icon: FileBarChart },
   { to: "/app/settings", label: "Settings", icon: Settings },
 ];
 
