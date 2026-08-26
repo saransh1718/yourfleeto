@@ -21,6 +21,7 @@ import Compliance from "@/pages/Compliance";
 import Invoices from "@/pages/Invoices";
 import Customers from "@/pages/Customers";
 import AIInsights from "@/pages/AIInsights";
+import Reports from "@/pages/Reports";
 import Settings from "@/pages/Settings";
 import PublicTracking from "@/pages/PublicTracking";
 
@@ -62,6 +63,7 @@ function App() {
             <Route path="invoices" element={<Invoices />} />
             <Route path="customers" element={<Customers />} />
             <Route path="insights" element={<AIInsights />} />
+            <Route path="reports" element={<Reports />} />
             <Route path="settings" element={<Settings />} />
           </Route>
         </Routes>
