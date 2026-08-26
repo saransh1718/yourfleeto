@@ -13,10 +13,12 @@ export default function Dashboard() {
   const [pnl, setPnl] = useState([]);
   const [aiText, setAiText] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
+  const [health, setHealth] = useState(null);
 
   useEffect(() => {
     api.get("/dashboard/summary").then(r => setS(r.data));
     api.get("/dashboard/monthly_pnl").then(r => setPnl(r.data));
+    api.get("/ai/fleet-health").then(r => setHealth(r.data)).catch(() => {});
   }, []);
 
   const genAI = async () => {
@@ -54,6 +56,22 @@ export default function Dashboard() {
           <p className="mt-3 text-sm leading-relaxed whitespace-pre-wrap">{aiText}</p>
         </div>
       )}
+
+      {/* Fleet Command Center */}
+      {health && <div className="mt-6 grid lg:grid-cols-3 gap-4">
+        <div className="border border-primary/20 bg-card rounded-md p-6">
+          <div className="text-[11px] font-mono-tab uppercase tracking-widest text-muted-foreground">Fleet health</div>
+          <div className="flex items-end gap-2 mt-3"><div className="text-5xl font-bold">{health.health_score ?? "—"}</div><div className="pb-1 text-sm text-muted-foreground">/100</div></div>
+          <div className="text-xs text-muted-foreground mt-3">Calculated from operational, compliance and financial risks.</div>
+        </div>
+        <div className="lg:col-span-2 border border-border bg-card rounded-md p-6">
+          <div className="flex items-center gap-2 text-[11px] font-mono-tab uppercase tracking-widest text-muted-foreground"><AlertTriangle className="w-3 h-3 text-destructive"/> Attention required</div>
+          <div className="grid sm:grid-cols-3 gap-3 mt-4">
+            {[['Critical',health.summary?.critical||0,'text-destructive'],['Important',health.summary?.important||0,'text-yellow-600'],['Warnings',health.summary?.warnings||0,'text-primary']].map(([l,v,c])=><div key={l} className="border border-border rounded-md p-3"><div className={`text-2xl font-bold ${c}`}>{v}</div><div className="text-xs text-muted-foreground mt-1">{l}</div></div>)}
+          </div>
+          <div className="mt-4 space-y-2">{(health.issues||[]).slice(0,4).map((x,i)=><div key={i} className="text-xs border-l-2 border-primary/50 pl-3 py-1"><span className="font-medium">{x.title}</span>{x.details?` — ${x.details}`:''}</div>)}</div>
+        </div>
+      </div>}
 
       {/* Chart */}
       <div className="grid lg:grid-cols-3 gap-4 mt-6">
