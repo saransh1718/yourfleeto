@@ -21,7 +21,7 @@ import Compliance from "@/pages/Compliance";
 import Invoices from "@/pages/Invoices";
 import Customers from "@/pages/Customers";
 import AIInsights from "@/pages/AIInsights";
-import Reports from "@/pages/Reports";
+import Reports from "./pages/Reports";
 import Settings from "@/pages/Settings";
 import PublicTracking from "@/pages/PublicTracking";
 
