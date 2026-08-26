@@ -38,6 +38,7 @@ from fleet_comparative import build_comparative_analytics
 from trip_profitability import build_trip_profitability
 from report_automation import build_account_report, start_scheduler, stop_scheduler
 from period_report import build_period_snapshot
+from notification_service import build_notifications
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
@@ -879,6 +880,16 @@ async def fleet_health(u: dict = Depends(get_current_user)):
     except Exception as exc:
         log.exception("Fleet intelligence failed")
         raise HTTPException(500, f"Fleet intelligence failed: {exc}")
+
+
+@api.get("/notifications")
+async def notifications(u: dict = Depends(get_current_user)):
+    """Derived, company-scoped operational notifications from fleet intelligence."""
+    try:
+        return await build_notifications(u["company_id"], build_fleet_intelligence)
+    except Exception as exc:
+        log.exception("Notification build failed")
+        raise HTTPException(500, f"Notification build failed: {exc}")
 
 
 @api.get("/ai/fleet-analytics")
