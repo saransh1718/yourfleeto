@@ -30,6 +30,7 @@ from fleet_ai import (
 )
 import db as pgdb
 import storage
+from fleet_intelligence import build_fleet_intelligence
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
@@ -840,6 +841,16 @@ def generate_compliance_pdf(truck, docs):
     return buffer.read()
 
 
+@api.get("/ai/fleet-health")
+async def fleet_health(u: dict = Depends(get_current_user)):
+    """Deterministic, proactive fleet health and risk analysis."""
+    try:
+        return await build_fleet_intelligence(u["company_id"])
+    except Exception as exc:
+        log.exception("Fleet intelligence failed")
+        raise HTTPException(500, f"Fleet intelligence failed: {exc}")
+
+
 @api.post("/ai/quick_alert")
 async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     """Fleet-aware natural-language assistant.
@@ -862,6 +873,19 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
         raise HTTPException(500, f"Fleet data lookup failed: {exc}")
     if deterministic is not None:
         return deterministic
+
+    lower_prompt = prompt_text.lower()
+    intelligence_keywords = (
+        "biggest problem", "biggest problems", "what needs my attention",
+        "fleet health", "fleet risk", "fleet risks", "attention today",
+        "priorities today", "priority today", "operational risk", "operational risks"
+    )
+    intelligence = None
+    if any(key in lower_prompt for key in intelligence_keywords):
+        try:
+            intelligence = await build_fleet_intelligence(u["company_id"])
+        except Exception:
+            log.exception("Could not build proactive fleet intelligence")
 
     try:
         context = await build_fleet_context(prompt_text, u["company_id"])
@@ -906,6 +930,8 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
 
     # For every other question, let Gemini understand the user's language but
     # force it to answer from verified company-scoped facts supplied below.
+    if intelligence is not None:
+        context["fleet_intelligence"] = intelligence
     context_json = json.dumps(context, ensure_ascii=False, default=str)
     # Avoid pathological prompts on very large fleets while retaining the most
     # useful server-side summaries and recent/targeted records.
