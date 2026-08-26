@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useState, useEffect } from "react";
+import NotificationCenter from "@/components/NotificationCenter";
 
 const NAV = [
   { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -104,7 +105,7 @@ export default function Layout() {
           <Button variant="ghost" size="icon" onClick={() => setDark(!dark)} data-testid="theme-toggle">
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </Button>
-          <Button variant="ghost" size="icon" data-testid="notifications-btn"><Bell className="w-4 h-4" /></Button>
+          <NotificationCenter />
         </header>
         <main className="p-4 lg:p-8">
           <Outlet />
