@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Truck } from "lucide-react";
+import { Truck, Chrome } from "lucide-react";
+import { API } from "@/lib/api";
 
 export default function Login() {
   const { login } = useAuth();
@@ -49,6 +50,20 @@ export default function Login() {
           <div>
             <Label htmlFor="password" className="text-xs">Password</Label>
             <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required data-testid="login-password-input" />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            onClick={() => { window.location.href = `${API}/auth/google`; }}
+            data-testid="google-login-btn"
+          >
+            <Chrome className="w-4 h-4 mr-2" />
+            Continue with Google
+          </Button>
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-border" /></div>
+            <div className="relative flex justify-center text-[10px] uppercase tracking-widest"><span className="bg-background px-2 text-muted-foreground">or</span></div>
           </div>
           <Button type="submit" className="w-full" disabled={loading} data-testid="login-submit-btn">
             {loading ? "Signing in…" : "Sign in"}
