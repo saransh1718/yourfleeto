@@ -21,6 +21,8 @@ export function AuthProvider({ children }) {
           document.title,
           window.location.pathname + window.location.search
         );
+        window.location.replace("/app");
+        return;
       }
     }
 
