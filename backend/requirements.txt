@@ -30,3 +30,5 @@ asyncpg==0.31.0
 pypdf
 
 apscheduler>=3.10.4
+google-auth-oauthlib>=1.2.1
+
