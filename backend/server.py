@@ -520,27 +520,86 @@ async def trip_expense_create(trip_id: str, payload: Dict[str, Any], u: dict = D
     trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
     if not trip:
         raise HTTPException(404, "Trip not found")
+
+    category = payload.get("category") or "other"
+    date = payload.get("date") or datetime.now(timezone.utc).date().isoformat()
+
+    # Fuel entered here is stored in the real Fuel table, so Fuel, Accounting,
+    # analytics and the trip summary all update from the same source record.
+    if category == "fuel":
+        try:
+            liters = float(payload.get("liters") or 0)
+            rate = float(payload.get("rate_per_liter") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Enter valid liters and fuel rate")
+        if liters <= 0 or rate <= 0:
+            raise HTTPException(400, "Liters and fuel rate must be greater than zero")
+
+        odometer = payload.get("odometer")
+        if odometer not in (None, ""):
+            try:
+                odometer = float(odometer)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Enter a valid odometer reading")
+        else:
+            odometer = None
+
+        fuel_payload = {
+            "company_id": u["company_id"],
+            "truck_id": trip["truck_id"],
+            "driver_id": payload.get("driver_id") or trip.get("driver_id"),
+            "trip_id": trip_id,
+            "date": date,
+            "liters": liters,
+            "rate_per_liter": rate,
+            "total_cost": round(liters * rate, 2),
+            "odometer": odometer,
+            "location": payload.get("location"),
+            "notes": payload.get("description") or payload.get("notes"),
+        }
+
+        # Same mileage/anomaly calculation used by the normal Fuel endpoint.
+        prior_rows = await pgdb.raw_fetch(
+            "SELECT * FROM fuel WHERE company_id = $1 AND truck_id = $2 ORDER BY date DESC LIMIT 1",
+            u["company_id"], trip["truck_id"],
+        )
+        prior = prior_rows[0] if prior_rows else None
+        if prior and odometer is not None and prior.get("odometer") is not None:
+            dist = odometer - float(prior["odometer"])
+            if dist > 0:
+                fuel_payload["mileage"] = round(dist / liters, 2)
+                if fuel_payload["mileage"] < 3 or fuel_payload["mileage"] > 12:
+                    fuel_payload["anomaly"] = True
+
+        row = await pgdb.insert("fuel", FuelEntry(**fuel_payload).model_dump())
+        return {"type": "fuel", "record": row}
+
     amount = float(payload.get("amount") or 0)
     if amount <= 0:
         raise HTTPException(400, "Expense amount must be greater than zero")
-    category = payload.get("category") or "other"
     allowed = {"driver_allowance", "loading_unloading", "parking", "food", "other"}
     if category not in allowed:
         raise HTTPException(400, "Invalid trip expense category")
     obj = TripExpense(
         company_id=u["company_id"],
         trip_id=trip_id,
-        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        date=date,
         category=category,
         amount=amount,
         description=payload.get("description"),
     )
-    return await pgdb.insert("trip_expenses", obj.model_dump())
+    return {"type": "expense", "record": await pgdb.insert("trip_expenses", obj.model_dump())}
 
 
 @api.delete("/trips/{trip_id}/expenses/{expense_id}")
 async def trip_expense_delete(trip_id: str, expense_id: str, u: dict = Depends(get_current_user)):
     await pgdb.delete("trip_expenses", {"id": expense_id, "trip_id": trip_id, "company_id": u["company_id"]})
+    return {"ok": True}
+
+
+@api.delete("/trips/{trip_id}/fuel/{fuel_id}")
+async def trip_fuel_delete(trip_id: str, fuel_id: str, u: dict = Depends(get_current_user)):
+    await pgdb.delete("fuel", {"id": fuel_id, "trip_id": trip_id, "company_id": u["company_id"]})
     return {"ok": True}
 
 
@@ -555,8 +614,10 @@ async def trip_payment_delete(trip_id: str, payment_id: str, u: dict = Depends(g
 
 @api.delete("/trips/{trip_id}")
 async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
+    # Remove every record created/linked specifically to this trip.
     await pgdb.delete("trip_expenses", {"trip_id": trip_id, "company_id": u["company_id"]})
     await pgdb.delete("trip_payments", {"trip_id": trip_id, "company_id": u["company_id"]})
+    await pgdb.delete("fuel", {"trip_id": trip_id, "company_id": u["company_id"]})
     await pgdb.delete("trips", {"id": trip_id, "company_id": u["company_id"]})
     return {"ok": True}
 
