@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -9,11 +9,8 @@ import { Truck, Chrome } from "lucide-react";
 import { API } from "@/lib/api";
 
 export default function Login() {
-  const { login, user } = useAuth();
+  const { login } = useAuth();
 
-useEffect(() => {
-  if (user) nav("/app", { replace: true });
-}, [user, nav]);
   const nav = useNavigate();
   const [email, setEmail] = useState("demo@yourfleetai.com");
   const [password, setPassword] = useState("Demo@123");
