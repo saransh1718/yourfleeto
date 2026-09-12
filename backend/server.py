@@ -10,10 +10,16 @@ import re
 from calendar import monthrange
 import json
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response, Request
 from starlette.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from pydantic import BaseModel
+import secrets
+import jwt
+from fastapi.responses import RedirectResponse
+from google_auth_oauthlib.flow import Flow
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -45,6 +51,37 @@ api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("yourfleetai")
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
+FRONTEND_URL = os.environ.get(
+    "FRONTEND_URL",
+    "https://yourfleeto-one.vercel.app"
+)
+
+GOOGLE_REDIRECT_URI = os.environ.get(
+    "GOOGLE_REDIRECT_URI",
+    "https://yourfleeto-backend.onrender.com/api/auth/google/callback"
+)
+
+
+def google_client_config():
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        raise HTTPException(
+            status_code=500,
+            detail="Google authentication is not configured"
+        )
+
+    return {
+        "web": {
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url":
+                "https://www.googleapis.com/oauth2/v1/certs",
+            "redirect_uris": [GOOGLE_REDIRECT_URI],
+        }
+    }
 
 
 class ReportRangeRequest(BaseModel):
@@ -110,7 +147,157 @@ async def login(body: LoginIn):
         "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": user["role"]},
         "company": company,
     }
+@api.get("/auth/google")
+async def google_login():
+    state = jwt.encode(
+        {
+            "state": secrets.token_urlsafe(24),
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
+        },
+        os.environ["JWT_SECRET"],
+        algorithm="HS256",
+    )
 
+    flow = Flow.from_client_config(
+        google_client_config(),
+        scopes=[
+            "openid",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/userinfo.profile",
+        ],
+        state=state,
+    )
+
+    flow.redirect_uri = GOOGLE_REDIRECT_URI
+
+    authorization_url, _ = flow.authorization_url(
+        access_type="offline",
+        include_granted_scopes="true",
+        prompt="select_account",
+    )
+
+    return RedirectResponse(authorization_url)
+
+
+@api.get("/auth/google/callback")
+async def google_callback(request: Request):
+    try:
+        # Recreate the OAuth flow using the state returned by Google.
+        state = request.query_params.get("state")
+
+        if not state:
+            raise HTTPException(400, "Missing OAuth state")
+
+        # Validate our signed state token.
+        try:
+            jwt.decode(
+                state,
+                os.environ["JWT_SECRET"],
+                algorithms=["HS256"],
+            )
+        except jwt.PyJWTError:
+            raise HTTPException(400, "Invalid or expired OAuth state")
+
+        flow = Flow.from_client_config(
+            google_client_config(),
+            scopes=[
+                "openid",
+                "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/userinfo.profile",
+            ],
+            state=state,
+        )
+
+        flow.redirect_uri = GOOGLE_REDIRECT_URI
+
+        flow.fetch_token(authorization_response=str(request.url))
+
+        credentials = flow.credentials
+
+        google_user = id_token.verify_oauth2_token(
+            credentials.id_token,
+            google_requests.Request(),
+            GOOGLE_CLIENT_ID,
+        )
+
+        email = google_user.get("email")
+        email_verified = google_user.get("email_verified", False)
+        name = google_user.get("name") or email.split("@")[0]
+
+        if not email or not email_verified:
+            raise HTTPException(
+                400,
+                "Google account email could not be verified"
+            )
+
+        email = email.lower()
+
+        # Existing YourFleetO account
+        user = await pgdb.find_one("users", {"email": email})
+
+        if user:
+            company = await pgdb.find_one(
+                "companies",
+                {"id": user["company_id"]}
+            )
+
+            token = create_token(
+                user["id"],
+                user["company_id"],
+                user["role"],
+            )
+
+        else:
+            # New Google user gets a new workspace.
+            company = Company(
+                name=f"{name}'s Fleet",
+                trial_ends_at=(
+                    datetime.now(timezone.utc) +
+                    timedelta(days=14)
+                ).isoformat(),
+            )
+
+            await pgdb.insert(
+                "companies",
+                company.model_dump()
+            )
+
+            user = User(
+                company_id=company.id,
+                name=name,
+                email=email,
+                password_hash=hash_password(
+                    secrets.token_urlsafe(32)
+                ),
+                role="owner",
+            )
+
+            await pgdb.insert(
+                "users",
+                user.model_dump()
+            )
+
+            token = create_token(
+                user.id,
+                company.id,
+                user.role,
+            )
+
+        # Pass the existing YourFleetO JWT back to the frontend.
+        # Fragment is used so the token is not sent to the backend
+        # again as a query parameter.
+        return RedirectResponse(
+            f"{FRONTEND_URL}/login#google_token={token}"
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        log.exception("Google OAuth failed: %s", exc)
+        return RedirectResponse(
+            f"{FRONTEND_URL}/login?google_error=authentication_failed"
+        )
 
 @api.get("/auth/me")
 async def me(u: dict = Depends(get_current_user)):
