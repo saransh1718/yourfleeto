@@ -9,6 +9,21 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
+    // Pick up the JWT returned by the Google OAuth callback.
+    const hash = window.location.hash;
+    if (hash.includes("google_token=")) {
+      const params = new URLSearchParams(hash.substring(1));
+      const googleToken = params.get("google_token");
+      if (googleToken) {
+        localStorage.setItem("yfa_token", googleToken);
+        window.history.replaceState(
+          {},
+          document.title,
+          window.location.pathname + window.location.search
+        );
+      }
+    }
+
     const token = localStorage.getItem("yfa_token");
     if (!token) { setLoading(false); return; }
     try {
