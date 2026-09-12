@@ -109,12 +109,35 @@ class Trip(Base):
     advance: float = 0
     balance: float = 0
     status: Literal["planned", "in_transit", "delivered", "cancelled"] = "planned"
+    scheduled_start_date: Optional[str] = None
+    actual_start_at: Optional[str] = None
+    actual_end_at: Optional[str] = None
     customer_id: Optional[str] = None
     goods: Optional[str] = None
     weight_tons: Optional[float] = None
     lr_number: Optional[str] = None
     pod_url: Optional[str] = None
     notes: Optional[str] = None
+
+
+class TripPayment(Base):
+    """Customer payment received against a specific trip."""
+    trip_id: str
+    date: str
+    amount: float
+    mode: Literal["cash", "bank", "upi", "cheque"] = "bank"
+    notes: Optional[str] = None
+
+
+class TripExpense(Base):
+    """Trip-level operating expense. Automatically flows into accounting."""
+    trip_id: str
+    date: str
+    category: Literal[
+        "driver_allowance", "loading_unloading", "parking", "food", "other"
+    ] = "other"
+    amount: float
+    description: Optional[str] = None
 
 
 class FuelEntry(Base):

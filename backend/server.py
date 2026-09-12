@@ -5,21 +5,16 @@ import os
 import logging
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, Optional
 import re
 from calendar import monthrange
 import json
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response, Request
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response
 from starlette.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from pydantic import BaseModel
-from fastapi.responses import RedirectResponse
-from google_auth_oauthlib.flow import Flow
-from google.oauth2 import id_token
-from google.auth.transport import requests as google_requests
-import secrets
-import jwt
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -29,6 +24,7 @@ from models import (
     Truck, Driver, Staff, Trip, FuelEntry, MaintenanceEntry,
     Contract, ContractPayment, FastagEntry, ComplianceDoc,
     Customer, Invoice, InvoiceItem, OtherIncome, OtherExpense,
+    TripPayment, TripExpense,
 )
 from auth import hash_password, verify_password, create_token, get_current_user
 from ai_service import claude_summary, gemini_flash
@@ -51,39 +47,7 @@ api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("yourfleetai")
-
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
-GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
-
-FRONTEND_URL = os.environ.get(
-    "FRONTEND_URL",
-    "https://yourfleeto-one.vercel.app"
-)
-
-GOOGLE_REDIRECT_URI = os.environ.get(
-    "GOOGLE_REDIRECT_URI",
-    "https://yourfleeto-backend.onrender.com/api/auth/google/callback"
-)
-
-
-def google_client_config():
-    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
-        raise HTTPException(
-            status_code=500,
-            detail="Google authentication is not configured"
-        )
-
-    return {
-        "web": {
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token",
-            "auth_provider_x509_cert_url":
-                "https://www.googleapis.com/oauth2/v1/certs",
-            "redirect_uris": [GOOGLE_REDIRECT_URI],
-        }
-    }
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class ReportRangeRequest(BaseModel):
@@ -149,119 +113,6 @@ async def login(body: LoginIn):
         "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": user["role"]},
         "company": company,
     }
-
-
-@api.get("/auth/google")
-async def google_login():
-    state = jwt.encode(
-        {
-            "state": secrets.token_urlsafe(24),
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
-        },
-        os.environ["JWT_SECRET"],
-        algorithm="HS256",
-    )
-
-    flow = Flow.from_client_config(
-        google_client_config(),
-        scopes=[
-            "openid",
-            "https://www.googleapis.com/auth/userinfo.email",
-            "https://www.googleapis.com/auth/userinfo.profile",
-        ],
-        state=state,
-        autogenerate_code_verifier=False,
-    )
-    flow.redirect_uri = GOOGLE_REDIRECT_URI
-
-    authorization_url, _ = flow.authorization_url(
-        access_type="offline",
-        include_granted_scopes="true",
-        prompt="select_account",
-    )
-    return RedirectResponse(authorization_url)
-
-
-@api.get("/auth/google/callback")
-async def google_callback(request: Request):
-    try:
-        state = request.query_params.get("state")
-        if not state:
-            raise HTTPException(400, "Missing OAuth state")
-
-        try:
-            jwt.decode(
-                state,
-                os.environ["JWT_SECRET"],
-                algorithms=["HS256"],
-            )
-        except jwt.PyJWTError:
-            raise HTTPException(400, "Invalid or expired OAuth state")
-
-        flow = Flow.from_client_config(
-            google_client_config(),
-            scopes=[
-                "openid",
-                "https://www.googleapis.com/auth/userinfo.email",
-                "https://www.googleapis.com/auth/userinfo.profile",
-            ],
-            state=state,
-            autogenerate_code_verifier=False,
-        )
-        flow.redirect_uri = GOOGLE_REDIRECT_URI
-        flow.fetch_token(authorization_response=str(request.url))
-
-        google_user = id_token.verify_oauth2_token(
-            flow.credentials.id_token,
-            google_requests.Request(),
-            GOOGLE_CLIENT_ID,
-        )
-
-        email = google_user.get("email")
-        email_verified = google_user.get("email_verified", False)
-        name = google_user.get("name") or (email.split("@")[0] if email else "Google User")
-
-        if not email or not email_verified:
-            raise HTTPException(400, "Google account email could not be verified")
-
-        email = email.lower()
-        user = await pgdb.find_one("users", {"email": email})
-
-        if user:
-            company = await pgdb.find_one("companies", {"id": user["company_id"]})
-            if not company:
-                raise HTTPException(404, "Company not found")
-            token = create_token(user["id"], user["company_id"], user["role"])
-        else:
-            company = Company(
-                name=f"{name}'s Fleet",
-                trial_ends_at=(
-                    datetime.now(timezone.utc) + timedelta(days=14)
-                ).isoformat(),
-            )
-            await pgdb.insert("companies", company.model_dump())
-
-            user = User(
-                company_id=company.id,
-                name=name,
-                email=email,
-                password_hash=hash_password(secrets.token_urlsafe(32)),
-                role="owner",
-            )
-            await pgdb.insert("users", user.model_dump())
-            token = create_token(user.id, company.id, user.role)
-
-        return RedirectResponse(
-            f"{FRONTEND_URL}/login#google_token={token}"
-        )
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        log.exception("Google OAuth failed: %s", exc)
-        return RedirectResponse(
-            f"{FRONTEND_URL}/login?google_error=authentication_failed"
-        )
 
 
 @api.get("/auth/me")
@@ -485,11 +336,23 @@ api.include_router(make_crud("other_expense", "other_expense", OtherExpense))
 
 
 # ============================================================
-# TRIPS (custom: auto-LR number + balance)
+# TRIPS — lifecycle, payments and trip-linked expenses
 # ============================================================
 @api.get("/trips")
 async def trips_list(u: dict = Depends(get_current_user)):
-    return await pgdb.find_all("trips", {"company_id": u["company_id"]}, order_by="start_date DESC")
+    return await pgdb.find_all("trips", {"company_id": u["company_id"]}, order_by="created_at DESC")
+
+
+def _trip_received(trip: dict, payments: list) -> float:
+    """Advance is the legacy/initial customer payment; later payments live in trip_payments."""
+    advance = float(trip.get("advance") or 0)
+    later = sum(float(p.get("amount") or 0) for p in payments)
+    return advance + later
+
+
+async def _trip_balance(trip: dict, company_id: str) -> float:
+    payments = await pgdb.find_all("trip_payments", {"company_id": company_id, "trip_id": trip["id"]})
+    return max(0.0, float(trip.get("freight_amount") or 0) - _trip_received(trip, payments))
 
 
 @api.post("/trips")
@@ -498,7 +361,10 @@ async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_us
     if not payload.get("lr_number"):
         c = await pgdb.count("trips", {"company_id": u["company_id"]})
         payload["lr_number"] = f"LR-{datetime.now().year}-{c + 1:05d}"
-    payload["balance"] = float(payload.get("freight_amount", 0)) - float(payload.get("advance", 0))
+    # start_date is retained for compatibility with the existing schema/analytics.
+    # Actual operational start is written only when Start Trip is pressed.
+    payload.setdefault("start_date", "")
+    payload["balance"] = max(0.0, float(payload.get("freight_amount", 0)) - float(payload.get("advance", 0)))
     obj = Trip(**payload)
     return await pgdb.insert("trips", obj.model_dump())
 
@@ -508,20 +374,189 @@ async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(
     payload = pgdb.filter_model_fields(Trip, payload)
     payload.pop("id", None); payload.pop("company_id", None)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
-    if "freight_amount" in payload or "advance" in payload:
-        current = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
-        if current:
-            f = float(payload.get("freight_amount", current.get("freight_amount") or 0))
-            a = float(payload.get("advance", current.get("advance") or 0))
-            payload["balance"] = f - a
-    row = await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, payload)
-    if not row:
+    current = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not current:
         raise HTTPException(404, "Not found")
+    if "freight_amount" in payload or "advance" in payload:
+        f = float(payload.get("freight_amount", current.get("freight_amount") or 0))
+        a = float(payload.get("advance", current.get("advance") or 0))
+        payments = await pgdb.find_all("trip_payments", {"company_id": u["company_id"], "trip_id": trip_id})
+        payload["balance"] = max(0.0, f - _trip_received({**current, **payload}, payments))
+    row = await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, payload)
     return row
+
+
+@api.post("/trips/{trip_id}/start")
+async def trips_start(trip_id: str, u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    if trip.get("status") == "delivered":
+        raise HTTPException(400, "Completed trips cannot be started again")
+    if trip.get("status") == "cancelled":
+        raise HTTPException(400, "Cancelled trips cannot be started")
+    if trip.get("actual_start_at"):
+        return trip
+    now = datetime.now(timezone.utc)
+    local_date = now.astimezone(IST).date().isoformat()
+    row = await pgdb.update(
+        "trips",
+        {"id": trip_id, "company_id": u["company_id"]},
+        {
+            "status": "in_transit",
+            "start_date": local_date,
+            "actual_start_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        },
+    )
+    return row
+
+
+@api.post("/trips/{trip_id}/complete")
+async def trips_complete(trip_id: str, u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    if trip.get("status") == "cancelled":
+        raise HTTPException(400, "Cancelled trips cannot be completed")
+    if trip.get("status") == "delivered":
+        return trip
+    if not trip.get("actual_start_at"):
+        raise HTTPException(400, "Start the trip before completing it")
+    now = datetime.now(timezone.utc)
+    local_date = now.astimezone(IST).date().isoformat()
+    row = await pgdb.update(
+        "trips",
+        {"id": trip_id, "company_id": u["company_id"]},
+        {
+            "status": "delivered",
+            "end_date": local_date,
+            "actual_end_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        },
+    )
+    return row
+
+
+@api.get("/trips/{trip_id}/summary")
+async def trip_summary(trip_id: str, u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    payments = await pgdb.find_all("trip_payments", {"company_id": u["company_id"], "trip_id": trip_id}, order_by="date DESC")
+    expenses = await pgdb.find_all("trip_expenses", {"company_id": u["company_id"], "trip_id": trip_id}, order_by="date DESC")
+    fuel = await pgdb.find_all("fuel", {"company_id": u["company_id"], "trip_id": trip_id}, order_by="date DESC")
+    maintenance = await pgdb.find_all("maintenance", {"company_id": u["company_id"], "truck_id": trip["truck_id"]}, order_by="date DESC")
+    # Only maintenance recorded during the trip dates is attributed to this trip.
+    trip_start = trip.get("start_date") or ""
+    trip_end = trip.get("end_date") or trip_start
+    maintenance = [
+        m for m in maintenance
+        if (not trip_start or not m.get("date") or m.get("date") >= trip_start)
+        and (not trip_end or not m.get("date") or m.get("date") <= trip_end)
+    ]
+    tolls = await pgdb.raw_fetch(
+        """SELECT * FROM fastag WHERE company_id = $1 AND truck_id = $2
+           AND type = 'toll' AND date >= $3 AND date <= $4 ORDER BY date DESC""",
+        u["company_id"], trip["truck_id"], trip_start or "0000-01-01", trip_end or "9999-12-31"
+    )
+    received = _trip_received(trip, payments)
+    freight = float(trip.get("freight_amount") or 0)
+    trip_expenses = sum(float(x.get("amount") or 0) for x in expenses)
+    fuel_cost = sum(float(x.get("total_cost") or 0) for x in fuel)
+    maintenance_cost = sum(float(x.get("cost") or 0) for x in maintenance)
+    toll_cost = sum(float(x.get("amount") or 0) for x in tolls)
+    total_expenses = trip_expenses + fuel_cost + maintenance_cost + toll_cost
+    return {
+        "trip": trip,
+        "payments": payments,
+        "expenses": expenses,
+        "fuel": fuel,
+        "maintenance": maintenance,
+        "tolls": tolls,
+        "financial": {
+            "freight": freight,
+            "advance": float(trip.get("advance") or 0),
+            "additional_payments": sum(float(p.get("amount") or 0) for p in payments),
+            "total_received": received,
+            "balance_due": max(0.0, freight - received),
+            "trip_expenses": trip_expenses,
+            "fuel_cost": fuel_cost,
+            "maintenance_cost": maintenance_cost,
+            "toll_cost": toll_cost,
+            "total_expenses": total_expenses,
+            "estimated_profit": freight - total_expenses,
+        },
+    }
+
+
+@api.post("/trips/{trip_id}/payments")
+async def trip_payment_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    amount = float(payload.get("amount") or 0)
+    if amount <= 0:
+        raise HTTPException(400, "Payment amount must be greater than zero")
+    current = await trip_summary(trip_id, u)
+    if amount > float(current["financial"]["balance_due"]):
+        raise HTTPException(400, "Payment exceeds the current balance due")
+    obj = TripPayment(
+        company_id=u["company_id"],
+        trip_id=trip_id,
+        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        amount=amount,
+        mode=payload.get("mode") or "bank",
+        notes=payload.get("notes"),
+    )
+    saved = await pgdb.insert("trip_payments", obj.model_dump())
+    new_balance = await _trip_balance(trip, u["company_id"])
+    await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, {"balance": new_balance, "updated_at": datetime.now(timezone.utc).isoformat()})
+    return saved
+
+
+@api.post("/trips/{trip_id}/expenses")
+async def trip_expense_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    amount = float(payload.get("amount") or 0)
+    if amount <= 0:
+        raise HTTPException(400, "Expense amount must be greater than zero")
+    category = payload.get("category") or "other"
+    allowed = {"driver_allowance", "loading_unloading", "parking", "food", "other"}
+    if category not in allowed:
+        raise HTTPException(400, "Invalid trip expense category")
+    obj = TripExpense(
+        company_id=u["company_id"],
+        trip_id=trip_id,
+        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        category=category,
+        amount=amount,
+        description=payload.get("description"),
+    )
+    return await pgdb.insert("trip_expenses", obj.model_dump())
+
+
+@api.delete("/trips/{trip_id}/expenses/{expense_id}")
+async def trip_expense_delete(trip_id: str, expense_id: str, u: dict = Depends(get_current_user)):
+    await pgdb.delete("trip_expenses", {"id": expense_id, "trip_id": trip_id, "company_id": u["company_id"]})
+    return {"ok": True}
+
+
+@api.delete("/trips/{trip_id}/payments/{payment_id}")
+async def trip_payment_delete(trip_id: str, payment_id: str, u: dict = Depends(get_current_user)):
+    await pgdb.delete("trip_payments", {"id": payment_id, "trip_id": trip_id, "company_id": u["company_id"]})
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+    if trip:
+        await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, {"balance": await _trip_balance(trip, u["company_id"]), "updated_at": datetime.now(timezone.utc).isoformat()})
+    return {"ok": True}
 
 
 @api.delete("/trips/{trip_id}")
 async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
+    await pgdb.delete("trip_expenses", {"trip_id": trip_id, "company_id": u["company_id"]})
+    await pgdb.delete("trip_payments", {"trip_id": trip_id, "company_id": u["company_id"]})
     await pgdb.delete("trips", {"id": trip_id, "company_id": u["company_id"]})
     return {"ok": True}
 
@@ -792,12 +827,14 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
         "SELECT COALESCE(SUM(investment),0) FROM contracts WHERE company_id = $1", cid) or 0)
     other_exp_total = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(amount),0) FROM other_expense WHERE company_id = $1 AND month = $2", cid, month) or 0)
+    trip_expense_total = float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM trip_expenses WHERE company_id = $1 AND date LIKE $2", cid, like) or 0)
 
     other_inc_rows = await pgdb.find_all("other_income", {"company_id": cid, "month": month})
     other_exp_rows = await pgdb.find_all("other_expense", {"company_id": cid, "month": month})
 
     total_income = trip_rev + contract_rev + other_income_total
-    total_expense = fuel_cost + maint_cost + toll_cost + driver_sal + staff_sal + contract_inv + other_exp_total
+    total_expense = fuel_cost + maint_cost + toll_cost + driver_sal + staff_sal + contract_inv + other_exp_total + trip_expense_total
     return {
         "month": month,
         "income": {
@@ -814,6 +851,7 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
             "staff_salaries": staff_sal,
             "contract_investment": contract_inv,
             "other_expenses": other_exp_total,
+            "trip_expenses": trip_expense_total,
             "total": total_expense,
         },
         "profit": total_income - total_expense,

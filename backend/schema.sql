@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS trips (
     advance DOUBLE PRECISION DEFAULT 0,
     balance DOUBLE PRECISION DEFAULT 0,
     status TEXT DEFAULT 'planned',
+    scheduled_start_date TEXT,
+    actual_start_at TEXT,
+    actual_end_at TEXT,
     customer_id TEXT,
     goods TEXT,
     weight_tons DOUBLE PRECISION,
@@ -97,6 +100,37 @@ CREATE TABLE IF NOT EXISTS trips (
 );
 CREATE INDEX IF NOT EXISTS idx_trips_company ON trips(company_id);
 CREATE INDEX IF NOT EXISTS idx_trips_lr ON trips(lr_number);
+-- Backward-compatible additions for existing installations.
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS scheduled_start_date TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS actual_start_at TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS actual_end_at TEXT;
+
+CREATE TABLE IF NOT EXISTS trip_payments (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    trip_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    amount DOUBLE PRECISION NOT NULL,
+    mode TEXT DEFAULT 'bank',
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trip_payments_company_trip ON trip_payments(company_id, trip_id);
+
+CREATE TABLE IF NOT EXISTS trip_expenses (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    trip_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    category TEXT DEFAULT 'other',
+    amount DOUBLE PRECISION NOT NULL,
+    description TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trip_expenses_company_trip ON trip_expenses(company_id, trip_id);
+
 
 CREATE TABLE IF NOT EXISTS fuel (
     id TEXT PRIMARY KEY,
