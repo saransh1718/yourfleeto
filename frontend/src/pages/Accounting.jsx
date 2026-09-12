@@ -168,7 +168,7 @@ export default function Accounting() {
     <div>
       <PageHeader
         title="Monthly Accounting"
-        subtitle="Full P&L: Trip revenue, contracts, other income vs fuel, maintenance, tolls, salaries."
+        subtitle="Connected P&L: trip revenue and linked expenses flow here automatically. Avoid duplicate entry."
         testId="accounting-header"
         action={
           <div className="flex items-end gap-3">
@@ -230,6 +230,7 @@ export default function Accounting() {
               <Row k="Driver Salaries" v={data.expense.driver_salaries} />
               <Row k="Staff Salaries" v={data.expense.staff_salaries} />
               <Row k="Contract Investment" v={data.expense.contract_investment} />
+              <Row k="Trip Expenses" v={data.expense.trip_expenses} note="Automatically linked from Trips" />
               <Row k="Other Expenses" v={data.expense.other_expenses} />
               {expenseEntries.map((entry) => (
                 <Row
