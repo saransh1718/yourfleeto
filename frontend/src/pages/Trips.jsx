@@ -19,6 +19,7 @@ const statusMeta = {
 };
 
 const expenseLabels = {
+  fuel: "Fuel",
   driver_allowance: "Driver allowance",
   loading_unloading: "Loading / unloading",
   parking: "Parking",
@@ -62,7 +63,7 @@ export default function Trips() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [payment, setPayment] = useState({ amount: "", date: new Date().toISOString().slice(0, 10), mode: "bank", notes: "" });
-  const [expense, setExpense] = useState({ amount: "", date: new Date().toISOString().slice(0, 10), category: "other", description: "" });
+  const [expense, setExpense] = useState({ amount: "", date: new Date().toISOString().slice(0, 10), category: "other", description: "", liters: "", rate_per_liter: "", odometer: "", location: "" });
 
   const load = async () => {
     setLoading(true);
@@ -161,11 +162,28 @@ export default function Trips() {
   };
 
   const addExpense = async () => {
-    if (!expense.amount || Number(expense.amount) <= 0) return toast.error("Enter a valid expense amount");
+    if (expense.category === "fuel") {
+      if (!expense.liters || Number(expense.liters) <= 0 || !expense.rate_per_liter || Number(expense.rate_per_liter) <= 0) {
+        return toast.error("Enter valid fuel liters and rate");
+      }
+    } else if (!expense.amount || Number(expense.amount) <= 0) {
+      return toast.error("Enter a valid expense amount");
+    }
     try {
-      await api.post(`/trips/${selected.id}/expenses`, { ...expense, amount: Number(expense.amount) });
-      toast.success("Trip expense recorded — Accounts will include it automatically");
-      setExpenseOpen(false); setExpense({ amount: "", date: new Date().toISOString().slice(0, 10), category: "other", description: "" });
+      const payload = { ...expense };
+      if (expense.category === "fuel") {
+        payload.liters = Number(expense.liters);
+        payload.rate_per_liter = Number(expense.rate_per_liter);
+        payload.amount = payload.liters * payload.rate_per_liter;
+        if (payload.odometer !== "") payload.odometer = Number(payload.odometer);
+        else delete payload.odometer;
+      } else {
+        payload.amount = Number(expense.amount);
+        delete payload.liters; delete payload.rate_per_liter; delete payload.odometer; delete payload.location;
+      }
+      await api.post(`/trips/${selected.id}/expenses`, payload);
+      toast.success(expense.category === "fuel" ? "Fuel recorded — Fuel & Accounts updated automatically" : "Trip expense recorded — Accounts will include it automatically");
+      setExpenseOpen(false); setExpense({ amount: "", date: new Date().toISOString().slice(0, 10), category: "other", description: "", liters: "", rate_per_liter: "", odometer: "", location: "" });
       await openSummary(selected);
     } catch (e) { toast.error(e?.response?.data?.detail || "Could not record expense"); }
   };
@@ -291,11 +309,17 @@ export default function Trips() {
                 <section className="border border-border rounded-md p-4">
                   <div className="flex justify-between items-center mb-3"><h3 className="text-sm font-semibold">Trip Expenses</h3>
                     <Button size="sm" onClick={() => setExpenseOpen(true)}><Receipt className="w-3 h-3 mr-1" /> Add Expense</Button></div>
-                  {summary.expenses.length === 0 ? <div className="text-xs text-muted-foreground">No trip-level expenses recorded.</div> :
-                    <div className="space-y-2">{summary.expenses.map(e => <div key={e.id} className="flex justify-between text-sm border-t border-border pt-2">
-                      <span>{expenseLabels[e.category] || e.category}<small className="block text-xs text-muted-foreground">{e.date}{e.description ? ` · ${e.description}` : ""}</small></span>
-                      <span><Money value={e.amount} /> <Button variant="ghost" size="icon" onClick={() => removeLinked("expenses", e.id)}><Trash2 className="w-3 h-3 text-destructive" /></Button></span>
-                    </div>)}</div>}
+                  {summary.expenses.length === 0 && summary.fuel.length === 0 ? <div className="text-xs text-muted-foreground">No trip-level expenses recorded.</div> :
+                    <div className="space-y-2">
+                      {summary.expenses.map(e => <div key={`expense-${e.id}`} className="flex justify-between text-sm border-t border-border pt-2">
+                        <span>{expenseLabels[e.category] || e.category}<small className="block text-xs text-muted-foreground">{e.date}{e.description ? ` · ${e.description}` : ""}</small></span>
+                        <span><Money value={e.amount} /> <Button variant="ghost" size="icon" onClick={() => removeLinked("expenses", e.id)}><Trash2 className="w-3 h-3 text-destructive" /></Button></span>
+                      </div>)}
+                      {summary.fuel.map(f => <div key={`fuel-${f.id}`} className="flex justify-between text-sm border-t border-border pt-2">
+                        <span>Fuel <small className="block text-xs text-muted-foreground">{f.date} · {f.liters} L × ₹{f.rate_per_liter}{f.location ? ` · ${f.location}` : ""}</small></span>
+                        <span><Money value={f.total_cost} /> <Button variant="ghost" size="icon" onClick={() => removeLinked("fuel", f.id)}><Trash2 className="w-3 h-3 text-destructive" /></Button></span>
+                      </div>)}
+                    </div>}
                 </section>
               </div>
 
@@ -325,12 +349,22 @@ export default function Trips() {
       </DialogContent></Dialog>
 
       <Dialog open={expenseOpen} onOpenChange={setExpenseOpen}><DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>Add Trip Expense</DialogTitle><DialogDescription>This expense is automatically included in Monthly Accounting.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Add Trip Expense</DialogTitle><DialogDescription>Fuel is saved directly to the Fuel Log and automatically flows into Accounting and trip profitability.</DialogDescription></DialogHeader>
         <div className="space-y-3">
-          <Field label="Amount (₹)" required><Input type="number" value={expense.amount} onChange={e => setExpense({...expense, amount:e.target.value})} /></Field>
-          <Field label="Category"><select className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm" value={expense.category} onChange={e => setExpense({...expense, category:e.target.value})}>
+          <Field label="Category"><select className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm" value={expense.category} onChange={e => setExpense({...expense, category:e.target.value, amount: ""})}>
             {Object.entries(expenseLabels).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
           </select></Field>
+          {expense.category === "fuel" ? <>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Liters" required><Input type="number" step="0.01" value={expense.liters} onChange={e => setExpense({...expense, liters:e.target.value})} /></Field>
+              <Field label="₹ / Liter" required><Input type="number" step="0.01" value={expense.rate_per_liter} onChange={e => setExpense({...expense, rate_per_liter:e.target.value})} /></Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Odometer (km)"><Input type="number" value={expense.odometer} onChange={e => setExpense({...expense, odometer:e.target.value})} /></Field>
+              <Field label="Location"><Input value={expense.location} onChange={e => setExpense({...expense, location:e.target.value})} /></Field>
+            </div>
+            <div className="rounded-md border border-border bg-muted/30 p-3 text-sm">Fuel cost: <b><Money value={Number(expense.liters || 0) * Number(expense.rate_per_liter || 0)} /></b><div className="text-xs text-muted-foreground mt-1">Truck and driver are taken automatically from this trip. Mileage/anomaly is calculated when possible.</div></div>
+          </> : <Field label="Amount (₹)" required><Input type="number" value={expense.amount} onChange={e => setExpense({...expense, amount:e.target.value})} /></Field>}
           <Field label="Date"><Input type="date" value={expense.date} onChange={e => setExpense({...expense, date:e.target.value})} /></Field>
           <Field label="Description"><Input value={expense.description} onChange={e => setExpense({...expense, description:e.target.value})} /></Field>
         </div>
