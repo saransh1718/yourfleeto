@@ -131,6 +131,41 @@ CREATE TABLE IF NOT EXISTS trip_expenses (
 );
 CREATE INDEX IF NOT EXISTS idx_trip_expenses_company_trip ON trip_expenses(company_id, trip_id);
 
+CREATE TABLE IF NOT EXISTS driver_settlements (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    driver_id TEXT NOT NULL,
+    month TEXT NOT NULL,
+    base_salary DOUBLE PRECISION DEFAULT 0,
+    trip_allowance DOUBLE PRECISION DEFAULT 0,
+    bonus DOUBLE PRECISION DEFAULT 0,
+    deductions DOUBLE PRECISION DEFAULT 0,
+    advance_recovery DOUBLE PRECISION DEFAULT 0,
+    net_pay DOUBLE PRECISION DEFAULT 0,
+    status TEXT DEFAULT 'draft',
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_driver_settlement_company_driver_month
+    ON driver_settlements(company_id, driver_id, month);
+CREATE INDEX IF NOT EXISTS idx_driver_settlements_company_month
+    ON driver_settlements(company_id, month);
+
+CREATE TABLE IF NOT EXISTS driver_settlement_payments (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    settlement_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    amount DOUBLE PRECISION NOT NULL,
+    mode TEXT DEFAULT 'bank',
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_driver_settlement_payments_company_settlement
+    ON driver_settlement_payments(company_id, settlement_id);
+
 
 CREATE TABLE IF NOT EXISTS fuel (
     id TEXT PRIMARY KEY,

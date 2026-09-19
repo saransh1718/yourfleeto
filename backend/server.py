@@ -29,6 +29,7 @@ from models import (
     Truck, Driver, Staff, Trip, FuelEntry, MaintenanceEntry,
     Contract, ContractPayment, FastagEntry, ComplianceDoc,
     Customer, Invoice, InvoiceItem, OtherIncome, OtherExpense,
+    DriverSettlement, DriverSettlementPayment,
 )
 from auth import hash_password, verify_password, create_token, get_current_user
 from ai_service import claude_summary, gemini_flash
@@ -543,6 +544,205 @@ async def trips_lr(trip_id: str, u: dict = Depends(get_current_user)):
 
 
 # ============================================================
+# DRIVER SETTLEMENTS / PAYROLL
+# ============================================================
+def _settlement_net(base_salary, trip_allowance, bonus, deductions, advance_recovery):
+    return round(
+        float(base_salary or 0)
+        + float(trip_allowance or 0)
+        + float(bonus or 0)
+        - float(deductions or 0)
+        - float(advance_recovery or 0),
+        2,
+    )
+
+
+async def _settlement_payments_total(company_id: str, settlement_id: str) -> float:
+    return float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM driver_settlement_payments WHERE company_id = $1 AND settlement_id = $2",
+        company_id, settlement_id,
+    ) or 0)
+
+
+async def _refresh_settlement_status(company_id: str, settlement: dict):
+    paid = await _settlement_payments_total(company_id, settlement["id"])
+    net = float(settlement.get("net_pay") or 0)
+    status = settlement.get("status") or "draft"
+    if paid >= net and net > 0:
+        status = "paid"
+    elif status == "paid":
+        status = "approved"
+    row = await pgdb.update(
+        "driver_settlements",
+        {"id": settlement["id"], "company_id": company_id},
+        {"status": status, "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+    return row or settlement
+
+
+@api.get("/driver-settlements")
+async def driver_settlements_list(month: Optional[str] = None, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    if month:
+        rows = await pgdb.raw_fetch(
+            """SELECT ds.*, d.name AS driver_name, d.phone AS driver_phone
+               FROM driver_settlements ds
+               JOIN drivers d ON d.id = ds.driver_id AND d.company_id = ds.company_id
+               WHERE ds.company_id = $1 AND ds.month = $2
+               ORDER BY d.name ASC""",
+            cid, month,
+        )
+    else:
+        rows = await pgdb.raw_fetch(
+            """SELECT ds.*, d.name AS driver_name, d.phone AS driver_phone
+               FROM driver_settlements ds
+               JOIN drivers d ON d.id = ds.driver_id AND d.company_id = ds.company_id
+               WHERE ds.company_id = $1
+               ORDER BY ds.month DESC, d.name ASC""",
+            cid,
+        )
+    for row in rows:
+        row["paid_amount"] = await _settlement_payments_total(cid, row["id"])
+        row["outstanding"] = round(max(float(row.get("net_pay") or 0) - row["paid_amount"], 0), 2)
+    return rows
+
+
+@api.post("/driver-settlements/generate")
+async def driver_settlements_generate(month: str, u: dict = Depends(get_current_user)):
+    if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
+        raise HTTPException(400, "Month must be YYYY-MM")
+    cid = u["company_id"]
+    drivers = await pgdb.find_all("drivers", {"company_id": cid, "status": "active"}, order_by="name ASC")
+    created = []
+    for driver in drivers:
+        existing = await pgdb.find_one("driver_settlements", {"company_id": cid, "driver_id": driver["id"], "month": month})
+        if existing:
+            continue
+        allowance = float(await pgdb.raw_fetchval(
+            """SELECT COALESCE(SUM(te.amount),0)
+               FROM trip_expenses te
+               JOIN trips t ON t.id = te.trip_id AND t.company_id = te.company_id
+               WHERE te.company_id = $1 AND te.category = 'driver_allowance'
+                 AND t.driver_id = $2 AND te.date LIKE $3""",
+            cid, driver["id"], f"{month}%",
+        ) or 0)
+        base = float(driver.get("salary") or 0)
+        settlement = DriverSettlement(
+            company_id=cid,
+            driver_id=driver["id"],
+            month=month,
+            base_salary=base,
+            trip_allowance=allowance,
+            bonus=0,
+            deductions=0,
+            advance_recovery=0,
+            net_pay=_settlement_net(base, allowance, 0, 0, 0),
+            status="draft",
+        )
+        created.append(await pgdb.insert("driver_settlements", settlement.model_dump()))
+    return {"created": len(created), "settlements": created}
+
+
+@api.get("/driver-settlements/{settlement_id}")
+async def driver_settlement_get(settlement_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    row = await pgdb.raw_fetch(
+        """SELECT ds.*, d.name AS driver_name, d.phone AS driver_phone, d.salary AS current_salary
+           FROM driver_settlements ds
+           JOIN drivers d ON d.id = ds.driver_id AND d.company_id = ds.company_id
+           WHERE ds.id = $1 AND ds.company_id = $2""", settlement_id, cid,
+    )
+    if not row:
+        raise HTTPException(404, "Settlement not found")
+    settlement = row[0]
+    settlement["payments"] = await pgdb.find_all(
+        "driver_settlement_payments", {"company_id": cid, "settlement_id": settlement_id}, order_by="date DESC, created_at DESC"
+    )
+    settlement["paid_amount"] = sum(float(p.get("amount") or 0) for p in settlement["payments"])
+    settlement["outstanding"] = round(max(float(settlement.get("net_pay") or 0) - settlement["paid_amount"], 0), 2)
+    return settlement
+
+
+@api.put("/driver-settlements/{settlement_id}")
+async def driver_settlement_update(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    current = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not current:
+        raise HTTPException(404, "Settlement not found")
+    if current.get("status") == "paid":
+        raise HTTPException(400, "Paid settlements cannot be edited. Reverse the payment first.")
+    allowed = {"base_salary", "trip_allowance", "bonus", "deductions", "advance_recovery", "status", "notes"}
+    data = {k: payload[k] for k in allowed if k in payload}
+    for k in ("base_salary", "trip_allowance", "bonus", "deductions", "advance_recovery"):
+        if k in data:
+            data[k] = max(float(data[k] or 0), 0)
+    vals = {**{k: data.get(k, current.get(k, 0)) for k in ("base_salary", "trip_allowance", "bonus", "deductions", "advance_recovery")}}
+    data["net_pay"] = _settlement_net(**vals)
+    if data.get("status") not in (None, "draft", "approved", "paid"):
+        raise HTTPException(400, "Invalid settlement status")
+    data["updated_at"] = datetime.now(timezone.utc).isoformat()
+    row = await pgdb.update("driver_settlements", {"id": settlement_id, "company_id": cid}, data)
+    if not row:
+        raise HTTPException(404, "Settlement not found")
+    if row.get("status") == "paid" and await _settlement_payments_total(cid, settlement_id) < float(row.get("net_pay") or 0):
+        row = await pgdb.update("driver_settlements", {"id": settlement_id, "company_id": cid}, {"status": "approved", "updated_at": datetime.now(timezone.utc).isoformat()})
+    return row
+
+
+@api.post("/driver-settlements/{settlement_id}/payments")
+async def driver_settlement_payment_add(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    settlement = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not settlement:
+        raise HTTPException(404, "Settlement not found")
+    amount = float(payload.get("amount") or 0)
+    if amount <= 0:
+        raise HTTPException(400, "Payment amount must be greater than zero")
+    paid = await _settlement_payments_total(cid, settlement_id)
+    outstanding = round(float(settlement.get("net_pay") or 0) - paid, 2)
+    if amount > outstanding + 0.01:
+        raise HTTPException(400, f"Payment exceeds outstanding amount of ₹{outstanding:.2f}")
+    obj = DriverSettlementPayment(
+        company_id=cid,
+        settlement_id=settlement_id,
+        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        amount=amount,
+        mode=payload.get("mode") or "bank",
+        notes=payload.get("notes"),
+    )
+    row = await pgdb.insert("driver_settlement_payments", obj.model_dump())
+    updated = await _refresh_settlement_status(cid, settlement)
+    return {"payment": row, "settlement": updated, "paid_amount": paid + amount, "outstanding": max(outstanding - amount, 0)}
+
+
+@api.delete("/driver-settlements/{settlement_id}/payments/{payment_id}")
+async def driver_settlement_payment_delete(settlement_id: str, payment_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    settlement = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not settlement:
+        raise HTTPException(404, "Settlement not found")
+    deleted = await pgdb.delete("driver_settlement_payments", {"id": payment_id, "company_id": cid, "settlement_id": settlement_id})
+    if not deleted:
+        raise HTTPException(404, "Payment not found")
+    updated = await _refresh_settlement_status(cid, settlement)
+    paid = await _settlement_payments_total(cid, settlement_id)
+    return {"ok": True, "settlement": updated, "paid_amount": paid, "outstanding": max(float(settlement.get("net_pay") or 0) - paid, 0)}
+
+
+@api.delete("/driver-settlements/{settlement_id}")
+async def driver_settlement_delete(settlement_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    settlement = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not settlement:
+        raise HTTPException(404, "Settlement not found")
+    paid = await _settlement_payments_total(cid, settlement_id)
+    if paid > 0:
+        raise HTTPException(400, "Settlement with payments cannot be deleted")
+    await pgdb.delete("driver_settlements", {"id": settlement_id, "company_id": cid})
+    return {"ok": True}
+
+
+# ============================================================
 # FUEL (custom: mileage + anomaly)
 # ============================================================
 @api.get("/fuel")
@@ -784,8 +984,15 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
         "SELECT COALESCE(SUM(cost),0) FROM maintenance WHERE company_id = $1 AND date LIKE $2", cid, like) or 0)
     toll_cost = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(amount),0) FROM fastag WHERE company_id = $1 AND date LIKE $2 AND type = 'toll'", cid, like) or 0)
-    driver_sal = float(await pgdb.raw_fetchval(
-        "SELECT COALESCE(SUM(salary),0) FROM drivers WHERE company_id = $1 AND status = 'active'", cid) or 0)
+    settlement_count = int(await pgdb.raw_fetchval(
+        "SELECT COUNT(*) FROM driver_settlements WHERE company_id = $1 AND month = $2 AND status IN ('approved','paid')", cid, month) or 0)
+    if settlement_count > 0:
+        driver_sal = float(await pgdb.raw_fetchval(
+            "SELECT COALESCE(SUM(base_salary + bonus),0) FROM driver_settlements WHERE company_id = $1 AND month = $2 AND status IN ('approved','paid')",
+            cid, month) or 0)
+    else:
+        driver_sal = float(await pgdb.raw_fetchval(
+            "SELECT COALESCE(SUM(salary),0) FROM drivers WHERE company_id = $1 AND status = 'active'", cid) or 0)
     staff_sal = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(salary),0) FROM staff WHERE company_id = $1 AND status = 'active'", cid) or 0)
     contract_inv = float(await pgdb.raw_fetchval(

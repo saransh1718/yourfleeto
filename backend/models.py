@@ -140,6 +140,29 @@ class TripExpense(Base):
     description: Optional[str] = None
 
 
+class DriverSettlement(Base):
+    """Monthly driver settlement combining salary and trip-linked payouts."""
+    driver_id: str
+    month: str  # YYYY-MM
+    base_salary: float = 0
+    trip_allowance: float = 0
+    bonus: float = 0
+    deductions: float = 0
+    advance_recovery: float = 0
+    net_pay: float = 0
+    status: Literal["draft", "approved", "paid"] = "draft"
+    notes: Optional[str] = None
+
+
+class DriverSettlementPayment(Base):
+    """Actual cash/bank payment made against a driver settlement."""
+    settlement_id: str
+    date: str
+    amount: float
+    mode: Literal["cash", "bank", "upi", "cheque"] = "bank"
+    notes: Optional[str] = None
+
+
 class FuelEntry(Base):
     truck_id: str
     driver_id: Optional[str] = None
