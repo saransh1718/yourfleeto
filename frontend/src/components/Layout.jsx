@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
   UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2,
-  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell
+  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell, Shield, Smartphone
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,6 @@ const NAV_GROUPS = [
       { to: "/app/invoices", label: "Invoices", icon: Receipt },
       { to: "/app/accounting", label: "Accounting", icon: Calculator },
       { to: "/app/truck-pnl", label: "Truck P&L", icon: Calculator },
-      { to: "/app/receivables-payables", label: "Receivables & Payables", icon: Receipt },
       { to: "/app/contracts", label: "Contracts", icon: FileSignature },
       { to: "/app/customers", label: "Customers", icon: Building2 },
     ],
@@ -38,8 +37,6 @@ const NAV_GROUPS = [
     title: "Compliance & Intelligence",
     items: [
       { to: "/app/compliance", label: "Compliance", icon: ShieldCheck },
-      { to: "/app/compliance-automation", label: "Compliance Automation", icon: ShieldCheck },
-      { to: "/app/management-cockpit", label: "Owner Cockpit", icon: LayoutDashboard },
       { to: "/app/insights", label: "AI Insights", icon: Sparkles },
     ],
   },
@@ -48,6 +45,8 @@ const NAV_GROUPS = [
     items: [
       { to: "/app/staff", label: "Staff", icon: UserCog },
       { to: "/app/settings", label: "Settings", icon: Settings },
+      { to: "/app/platform", label: "Platform Center", icon: Shield },
+      { to: "/app/driver-portal", label: "Driver Portal", icon: Smartphone },
     ],
   },
 ];
