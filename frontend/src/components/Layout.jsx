@@ -3,7 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
-  UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2,
+  UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2, Wallet,
   Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ const NAV_GROUPS = [
       { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/app/trucks", label: "Trucks", icon: Truck },
       { to: "/app/drivers", label: "Drivers", icon: Users },
+      { to: "/app/driver-settlements", label: "Driver Settlements", icon: Wallet },
       { to: "/app/trips", label: "Trips", icon: Route },
       { to: "/app/fuel", label: "Fuel", icon: Fuel },
       { to: "/app/maintenance", label: "Maintenance", icon: Wrench },
