@@ -45,6 +45,7 @@ from trip_profitability import build_trip_profitability
 from report_automation import build_account_report, start_scheduler, stop_scheduler
 from period_report import build_period_snapshot
 from notification_service import build_notifications
+from truck_pnl import build_truck_pnl
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
@@ -836,6 +837,24 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
         "other_income_entries": other_inc_rows,
         "other_expense_entries": other_exp_rows,
     }
+
+
+# ============================================================
+# TRUCK P&L
+# ============================================================
+@api.get("/ai/truck-pnl")
+async def truck_pnl(
+    month: str,
+    truck_id: Optional[str] = None,
+    u: dict = Depends(get_current_user),
+):
+    if not re.fullmatch(r"20\d{2}-\d{2}", month or ""):
+        raise HTTPException(400, "month must be YYYY-MM")
+    if truck_id:
+        truck = await pgdb.find_one("trucks", {"id": truck_id, "company_id": u["company_id"]})
+        if not truck:
+            raise HTTPException(404, "Truck not found")
+    return await build_truck_pnl(pgdb, u["company_id"], month, truck_id)
 
 
 # ============================================================
