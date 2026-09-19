@@ -227,7 +227,7 @@ export default function Accounting() {
               <Row k="Fuel" v={data.expense.fuel} />
               <Row k="Maintenance" v={data.expense.maintenance} />
               <Row k="Toll (FASTag)" v={data.expense.toll} />
-              <Row k="Driver Salaries" v={data.expense.driver_salaries} />
+              <Row k="Driver Payroll" v={data.expense.driver_salaries} note="Approved/paid settlements; falls back to active driver salaries before payroll is generated" />
               <Row k="Staff Salaries" v={data.expense.staff_salaries} />
               <Row k="Contract Investment" v={data.expense.contract_investment} />
               <Row k="Trip Expenses" v={data.expense.trip_expenses} note="Automatically linked from Trips" />
