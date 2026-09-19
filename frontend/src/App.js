@@ -10,7 +10,6 @@ import Layout from "@/components/Layout";
 import Dashboard from "@/pages/Dashboard";
 import Trucks from "@/pages/Trucks";
 import Drivers from "@/pages/Drivers";
-import DriverSettlements from "@/pages/DriverSettlements";
 import Trips from "@/pages/Trips";
 import Fuel from "@/pages/Fuel";
 import Maintenance from "@/pages/Maintenance";
@@ -18,6 +17,7 @@ import Contracts from "@/pages/Contracts";
 import Staff from "@/pages/Staff";
 import Fastag from "@/pages/Fastag";
 import Accounting from "@/pages/Accounting";
+import TruckPnl from "@/pages/TruckPnl";
 import Compliance from "@/pages/Compliance";
 import Invoices from "@/pages/Invoices";
 import Customers from "@/pages/Customers";
@@ -53,7 +53,6 @@ function App() {
             <Route index element={<Dashboard />} />
             <Route path="trucks" element={<Trucks />} />
             <Route path="drivers" element={<Drivers />} />
-            <Route path="driver-settlements" element={<DriverSettlements />} />
             <Route path="trips" element={<Trips />} />
             <Route path="fuel" element={<Fuel />} />
             <Route path="maintenance" element={<Maintenance />} />
@@ -61,6 +60,7 @@ function App() {
             <Route path="staff" element={<Staff />} />
             <Route path="fastag" element={<Fastag />} />
             <Route path="accounting" element={<Accounting />} />
+            <Route path="truck-pnl" element={<TruckPnl />} />
             <Route path="compliance" element={<Compliance />} />
             <Route path="invoices" element={<Invoices />} />
             <Route path="customers" element={<Customers />} />
