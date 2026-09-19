@@ -936,6 +936,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from pypdf import PdfReader, PdfWriter
 from PIL import Image
+from phase2_remaining import router as phase2_router
 
 
 def _build_pack_cover(truck, included, missing):
@@ -1446,6 +1447,7 @@ async def shutdown():
 
 # --- Router + CORS ---
 app.include_router(api)
+app.include_router(phase2_router)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
