@@ -29,6 +29,7 @@ const NAV_GROUPS = [
       { to: "/app/invoices", label: "Invoices", icon: Receipt },
       { to: "/app/accounting", label: "Accounting", icon: Calculator },
       { to: "/app/truck-pnl", label: "Truck P&L", icon: Calculator },
+      { to: "/app/receivables-payables", label: "Receivables & Payables", icon: Receipt },
       { to: "/app/contracts", label: "Contracts", icon: FileSignature },
       { to: "/app/customers", label: "Customers", icon: Building2 },
     ],
@@ -37,6 +38,8 @@ const NAV_GROUPS = [
     title: "Compliance & Intelligence",
     items: [
       { to: "/app/compliance", label: "Compliance", icon: ShieldCheck },
+      { to: "/app/compliance-automation", label: "Compliance Automation", icon: ShieldCheck },
+      { to: "/app/management-cockpit", label: "Owner Cockpit", icon: LayoutDashboard },
       { to: "/app/insights", label: "AI Insights", icon: Sparkles },
     ],
   },
