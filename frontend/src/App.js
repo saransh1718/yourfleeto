@@ -10,6 +10,7 @@ import Layout from "@/components/Layout";
 import Dashboard from "@/pages/Dashboard";
 import Trucks from "@/pages/Trucks";
 import Drivers from "@/pages/Drivers";
+import DriverSettlements from "@/pages/DriverSettlements";
 import Trips from "@/pages/Trips";
 import Fuel from "@/pages/Fuel";
 import Maintenance from "@/pages/Maintenance";
@@ -52,6 +53,7 @@ function App() {
             <Route index element={<Dashboard />} />
             <Route path="trucks" element={<Trucks />} />
             <Route path="drivers" element={<Drivers />} />
+            <Route path="driver-settlements" element={<DriverSettlements />} />
             <Route path="trips" element={<Trips />} />
             <Route path="fuel" element={<Fuel />} />
             <Route path="maintenance" element={<Maintenance />} />
