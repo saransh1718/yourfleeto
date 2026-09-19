@@ -329,20 +329,72 @@ CREATE TABLE IF NOT EXISTS other_expense (
 );
 CREATE INDEX IF NOT EXISTS idx_other_expense_company ON other_expense(company_id, month);
 
-
-CREATE TABLE IF NOT EXISTS payables (
+-- ============================================================
+-- PHASE 3 PLATFORM LAYER (backward compatible)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS branches (
     id TEXT PRIMARY KEY,
     company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-    vendor TEXT NOT NULL,
-    category TEXT DEFAULT 'supplier',
-    reference TEXT,
-    issue_date TEXT NOT NULL,
-    due_date TEXT NOT NULL,
-    amount DOUBLE PRECISION NOT NULL DEFAULT 0,
-    amount_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open',
-    notes TEXT,
+    name TEXT NOT NULL,
+    code TEXT NOT NULL,
+    address TEXT,
+    phone TEXT,
+    active BOOLEAN DEFAULT TRUE,
     created_at TEXT,
     updated_at TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_payables_company_due ON payables(company_id, due_date);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_branches_company_code ON branches(company_id, code);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    user_id TEXT,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    details JSONB DEFAULT '{}'::jsonb,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_company_created ON audit_logs(company_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS share_links (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_share_links_resource ON share_links(company_id, resource_type, resource_id);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_id TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS updated_at TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_rate DOUBLE PRECISION DEFAULT 5;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS hsn_sac TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS place_of_supply TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS reverse_charge BOOLEAN DEFAULT FALSE;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS branch_id TEXT;
+ALTER TABLE trucks ADD COLUMN IF NOT EXISTS branch_id TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS branch_id TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS branch_id TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS branch_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_trips_company_branch ON trips(company_id, branch_id);
+CREATE INDEX IF NOT EXISTS idx_trucks_company_branch ON trucks(company_id, branch_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_company_branch ON invoices(company_id, branch_id);
+
+CREATE TABLE IF NOT EXISTS communication_logs (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    subject TEXT,
+    status TEXT NOT NULL,
+    provider_message_id TEXT,
+    error TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_communication_company_created ON communication_logs(company_id, created_at DESC);

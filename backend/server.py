@@ -46,6 +46,7 @@ from report_automation import build_account_report, start_scheduler, stop_schedu
 from period_report import build_period_snapshot
 from notification_service import build_notifications
 from truck_pnl import build_truck_pnl
+from phase3_platform import router as phase3_router, driver_router as phase3_driver_router, public_router as phase3_public_router, write_audit
 
 app = FastAPI(title="YourFleetAI v2 API")
 api = APIRouter(prefix="/api")
@@ -300,6 +301,7 @@ async def team_invite(body: InviteIn, u: dict = Depends(get_current_user)):
         role=body.role,
     )
     inserted = await pgdb.insert("users", new_user.model_dump())
+    await write_audit(u, "team.invite", "user", inserted.get("id"), {"role": body.role})
     inserted.pop("password_hash", None)
     return inserted
 
@@ -307,12 +309,21 @@ async def team_invite(body: InviteIn, u: dict = Depends(get_current_user)):
 # ============================================================
 # GENERIC CRUD builder
 # ============================================================
+BRANCH_SCOPED_TABLES = {"trucks", "drivers", "trips", "customers", "invoices"}
+
+def _branch_where(table: str, u: dict) -> dict:
+    where = {"company_id": u["company_id"]}
+    branch_id = u.get("branch_id")
+    if table in BRANCH_SCOPED_TABLES and branch_id and u.get("role") not in ("owner", "manager"):
+        where["branch_id"] = branch_id
+    return where
+
 def make_crud(name: str, table: str, Model):
     r = APIRouter(prefix=f"/{name}", tags=[name])
 
     @r.get("")
     async def list_all(u: dict = Depends(get_current_user), q: Optional[str] = None, limit: int = 500):
-        docs = await pgdb.find_all(table, {"company_id": u["company_id"]}, limit=limit)
+        docs = await pgdb.find_all(table, _branch_where(table, u), limit=limit)
         if q:
             ql = q.lower()
             docs = [d for d in docs if any(ql in str(v).lower() for v in d.values())]
@@ -321,12 +332,16 @@ def make_crud(name: str, table: str, Model):
     @r.post("")
     async def create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
         payload["company_id"] = u["company_id"]
+        if table in BRANCH_SCOPED_TABLES and u.get("branch_id") and u.get("role") not in ("owner", "manager"):
+            payload["branch_id"] = u["branch_id"]
         obj = Model(**payload)
-        return await pgdb.insert(table, obj.model_dump())
+        inserted = await pgdb.insert(table, obj.model_dump())
+        await write_audit(u, f"{name}.create", name, inserted.get("id"))
+        return inserted
 
     @r.get("/{item_id}")
     async def get_one(item_id: str, u: dict = Depends(get_current_user)):
-        doc = await pgdb.find_one(table, {"id": item_id, "company_id": u["company_id"]})
+        doc = await pgdb.find_one(table, {**_branch_where(table, u), "id": item_id})
         if not doc:
             raise HTTPException(404, "Not found")
         return doc
@@ -337,14 +352,16 @@ def make_crud(name: str, table: str, Model):
         payload.pop("id", None)
         payload.pop("company_id", None)
         payload["updated_at"] = datetime.now(timezone.utc).isoformat()
-        row = await pgdb.update(table, {"id": item_id, "company_id": u["company_id"]}, payload)
+        row = await pgdb.update(table, {**_branch_where(table, u), "id": item_id}, payload)
         if not row:
             raise HTTPException(404, "Not found")
+        await write_audit(u, f"{name}.update", name, item_id, {"fields": list(payload.keys())})
         return row
 
     @r.delete("/{item_id}")
     async def delete(item_id: str, u: dict = Depends(get_current_user)):
-        await pgdb.delete(table, {"id": item_id, "company_id": u["company_id"]})
+        await pgdb.delete(table, {**_branch_where(table, u), "id": item_id})
+        await write_audit(u, f"{name}.delete", name, item_id)
         return {"ok": True}
 
     return r
@@ -490,18 +507,22 @@ api.include_router(make_crud("other_expense", "other_expense", OtherExpense))
 # ============================================================
 @api.get("/trips")
 async def trips_list(u: dict = Depends(get_current_user)):
-    return await pgdb.find_all("trips", {"company_id": u["company_id"]}, order_by="start_date DESC")
+    return await pgdb.find_all("trips", _branch_where("trips", u), order_by="start_date DESC")
 
 
 @api.post("/trips")
 async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
     payload["company_id"] = u["company_id"]
+    if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
+        payload["branch_id"] = u["branch_id"]
     if not payload.get("lr_number"):
         c = await pgdb.count("trips", {"company_id": u["company_id"]})
         payload["lr_number"] = f"LR-{datetime.now().year}-{c + 1:05d}"
     payload["balance"] = float(payload.get("freight_amount", 0)) - float(payload.get("advance", 0))
     obj = Trip(**payload)
-    return await pgdb.insert("trips", obj.model_dump())
+    inserted = await pgdb.insert("trips", obj.model_dump())
+    await write_audit(u, "trips.create", "trips", inserted.get("id"))
+    return inserted
 
 
 @api.put("/trips/{trip_id}")
@@ -510,20 +531,22 @@ async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(
     payload.pop("id", None); payload.pop("company_id", None)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     if "freight_amount" in payload or "advance" in payload:
-        current = await pgdb.find_one("trips", {"id": trip_id, "company_id": u["company_id"]})
+        current = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
         if current:
             f = float(payload.get("freight_amount", current.get("freight_amount") or 0))
             a = float(payload.get("advance", current.get("advance") or 0))
             payload["balance"] = f - a
-    row = await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, payload)
+    row = await pgdb.update("trips", {**_branch_where("trips", u), "id": trip_id}, payload)
     if not row:
         raise HTTPException(404, "Not found")
+    await write_audit(u, "trips.update", "trips", trip_id, {"fields": list(payload.keys())})
     return row
 
 
 @api.delete("/trips/{trip_id}")
 async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
-    await pgdb.delete("trips", {"id": trip_id, "company_id": u["company_id"]})
+    await pgdb.delete("trips", {**_branch_where("trips", u), "id": trip_id})
+    await write_audit(u, "trips.delete", "trips", trip_id)
     return {"ok": True}
 
 
@@ -568,7 +591,9 @@ async def fuel_create(payload: Dict[str, Any], u: dict = Depends(get_current_use
                 payload["anomaly"] = True
     payload["total_cost"] = float(payload.get("liters", 0)) * float(payload.get("rate_per_liter", 0))
     obj = FuelEntry(**payload)
-    return await pgdb.insert("fuel", obj.model_dump())
+    inserted = await pgdb.insert("fuel", obj.model_dump())
+    await write_audit(u, "fuel.create", "fuel", inserted.get("id"))
+    return inserted
 
 
 @api.put("/fuel/{fid}")
@@ -597,12 +622,14 @@ async def fuel_update(fid: str, payload: Dict[str, Any], u: dict = Depends(get_c
     payload["anomaly"] = merged["anomaly"]
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     row = await pgdb.update("fuel", {"id": fid, "company_id": u["company_id"]}, payload)
+    await write_audit(u, "fuel.update", "fuel", fid, {"fields": list(payload.keys())})
     return row
 
 
 @api.delete("/fuel/{fid}")
 async def fuel_delete(fid: str, u: dict = Depends(get_current_user)):
     await pgdb.delete("fuel", {"id": fid, "company_id": u["company_id"]})
+    await write_audit(u, "fuel.delete", "fuel", fid)
     return {"ok": True}
 
 
@@ -611,12 +638,14 @@ async def fuel_delete(fid: str, u: dict = Depends(get_current_user)):
 # ============================================================
 @api.get("/invoices")
 async def inv_list(u: dict = Depends(get_current_user)):
-    return await pgdb.find_all("invoices", {"company_id": u["company_id"]}, order_by="issue_date DESC")
+    return await pgdb.find_all("invoices", _branch_where("invoices", u), order_by="issue_date DESC")
 
 
 @api.post("/invoices")
 async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
     payload["company_id"] = u["company_id"]
+    if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
+        payload["branch_id"] = u["branch_id"]
     if not payload.get("invoice_number"):
         c = await pgdb.count("invoices", {"company_id": u["company_id"]})
         payload["invoice_number"] = f"INV-{datetime.now().year}-{c + 1:05d}"
@@ -636,7 +665,9 @@ async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user
     payload["total"] = round(payload["subtotal"] + payload["cgst"] + payload["sgst"] + payload["igst"], 2)
     filtered = pgdb.filter_model_fields(Invoice, payload)
     obj = Invoice(**filtered)
-    return await pgdb.insert("invoices", obj.model_dump())
+    inserted = await pgdb.insert("invoices", obj.model_dump())
+    await write_audit(u, "invoices.create", "invoice", inserted.get("id"))
+    return inserted
 
 
 @api.put("/invoices/{iid}")
@@ -644,15 +675,17 @@ async def inv_update(iid: str, payload: Dict[str, Any], u: dict = Depends(get_cu
     payload = pgdb.filter_model_fields(Invoice, payload)
     payload.pop("id", None); payload.pop("company_id", None)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
-    row = await pgdb.update("invoices", {"id": iid, "company_id": u["company_id"]}, payload)
+    row = await pgdb.update("invoices", {**_branch_where("invoices", u), "id": iid}, payload)
     if not row:
         raise HTTPException(404, "Not found")
+    await write_audit(u, "invoices.update", "invoice", iid, {"fields": list(payload.keys())})
     return row
 
 
 @api.delete("/invoices/{iid}")
 async def inv_delete(iid: str, u: dict = Depends(get_current_user)):
-    await pgdb.delete("invoices", {"id": iid, "company_id": u["company_id"]})
+    await pgdb.delete("invoices", {**_branch_where("invoices", u), "id": iid})
+    await write_audit(u, "invoices.delete", "invoice", iid)
     return {"ok": True}
 
 
@@ -936,7 +969,6 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from pypdf import PdfReader, PdfWriter
 from PIL import Image
-from phase2_remaining import router as phase2_router
 
 
 def _build_pack_cover(truck, included, missing):
@@ -1311,11 +1343,6 @@ async def public_track(lr_number: str):
     if not trip:
         raise HTTPException(404, "LR not found")
     truck = await pgdb.find_one("trucks", {"id": trip["truck_id"]}) if trip.get("truck_id") else None
-    driver = None
-    if trip.get("driver_id"):
-        d = await pgdb.find_one("drivers", {"id": trip["driver_id"]})
-        if d:
-            driver = {"name": d.get("name"), "phone": d.get("phone")}
     company = await pgdb.find_one("companies", {"id": trip["company_id"]})
     return {
         "lr_number": trip["lr_number"],
@@ -1327,7 +1354,6 @@ async def public_track(lr_number: str):
         "goods": trip.get("goods"),
         "weight_tons": trip.get("weight_tons"),
         "truck_reg": truck.get("reg_number") if truck else None,
-        "driver": driver,
         "carrier": company.get("name") if company else None,
     }
 
@@ -1446,8 +1472,10 @@ async def shutdown():
 
 
 # --- Router + CORS ---
+api.include_router(phase3_router)
+api.include_router(phase3_driver_router)
+api.include_router(phase3_public_router)
 app.include_router(api)
-app.include_router(phase2_router)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

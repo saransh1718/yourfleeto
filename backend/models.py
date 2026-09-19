@@ -41,6 +41,8 @@ class User(BaseModel):
     password_hash: str
     role: Literal["owner", "manager", "accountant", "dispatcher", "driver", "viewer"] = "owner"
     active: bool = True
+    driver_id: Optional[str] = None
+    branch_id: Optional[str] = None
     created_at: str = Field(default_factory=_now)
 
 
@@ -75,6 +77,7 @@ class Truck(Base):
     status: Literal["active", "idle", "in_maintenance", "retired"] = "active"
     current_odometer: Optional[float] = 0
     notes: Optional[str] = None
+    branch_id: Optional[str] = None
 
 
 class Driver(Base):
@@ -86,6 +89,7 @@ class Driver(Base):
     salary: Optional[float] = 0
     status: Literal["active", "inactive"] = "active"
     assigned_truck_id: Optional[str] = None
+    branch_id: Optional[str] = None
 
 
 class Staff(Base):
@@ -118,6 +122,7 @@ class Trip(Base):
     lr_number: Optional[str] = None
     pod_url: Optional[str] = None
     notes: Optional[str] = None
+    branch_id: Optional[str] = None
 
 
 class TripPayment(Base):
@@ -237,6 +242,7 @@ class Customer(Base):
     gstin: Optional[str] = None
     address: Optional[str] = None
     type: Literal["consignor", "broker", "customer"] = "customer"
+    branch_id: Optional[str] = None
 
 
 class InvoiceItem(BaseModel):
@@ -262,6 +268,11 @@ class Invoice(Base):
     amount_paid: float = 0
     status: Literal["draft", "sent", "partial", "paid", "overdue"] = "draft"
     notes: Optional[str] = None
+    gst_rate: float = 5
+    hsn_sac: Optional[str] = None
+    place_of_supply: Optional[str] = None
+    reverse_charge: bool = False
+    branch_id: Optional[str] = None
 
 
 class OtherIncome(Base):

@@ -43,10 +43,18 @@ def decode_token(token: str) -> dict:
 
 async def get_current_user(creds: HTTPAuthorizationCredentials = Depends(security)) -> dict:
     payload = decode_token(creds.credentials)
+    user_branch_id = None
+    try:
+        from db import find_one
+        user = await find_one("users", {"id": payload["sub"], "company_id": payload["company_id"]})
+        user_branch_id = user.get("branch_id") if user else None
+    except Exception:
+        pass
     return {
         "user_id": payload["sub"],
         "company_id": payload["company_id"],
         "role": payload.get("role", "viewer"),
+        "branch_id": user_branch_id,
     }
 
 
