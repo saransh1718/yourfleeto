@@ -21,7 +21,6 @@ import Compliance from "@/pages/Compliance";
 import Invoices from "@/pages/Invoices";
 import Customers from "@/pages/Customers";
 import AIInsights from "@/pages/AIInsights";
-import Reports from "./pages/Reports";
 import Settings from "@/pages/Settings";
 import PublicTracking from "@/pages/PublicTracking";
 
@@ -47,6 +46,7 @@ function App() {
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
+          <Route path="/track" element={<PublicTracking />} />
           <Route path="/track/:lr" element={<PublicTracking />} />
           <Route path="/app" element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
@@ -63,7 +63,6 @@ function App() {
             <Route path="invoices" element={<Invoices />} />
             <Route path="customers" element={<Customers />} />
             <Route path="insights" element={<AIInsights />} />
-            <Route path="reports" element={<Reports />} />
             <Route path="settings" element={<Settings />} />
           </Route>
         </Routes>
