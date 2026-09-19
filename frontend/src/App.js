@@ -24,6 +24,9 @@ import Customers from "@/pages/Customers";
 import AIInsights from "@/pages/AIInsights";
 import Settings from "@/pages/Settings";
 import PublicTracking from "@/pages/PublicTracking";
+import ManagementCockpit from "@/pages/ManagementCockpit";
+import ComplianceAutomation from "@/pages/ComplianceAutomation";
+import ReceivablesPayables from "@/pages/ReceivablesPayables";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -61,6 +64,9 @@ function App() {
             <Route path="fastag" element={<Fastag />} />
             <Route path="accounting" element={<Accounting />} />
             <Route path="truck-pnl" element={<TruckPnl />} />
+            <Route path="management-cockpit" element={<ManagementCockpit />} />
+            <Route path="compliance-automation" element={<ComplianceAutomation />} />
+            <Route path="receivables-payables" element={<ReceivablesPayables />} />
             <Route path="compliance" element={<Compliance />} />
             <Route path="invoices" element={<Invoices />} />
             <Route path="customers" element={<Customers />} />
