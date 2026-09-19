@@ -4,30 +4,48 @@ import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
   UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2,
-  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell, FileBarChart
+  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useState, useEffect } from "react";
-import NotificationCenter from "@/components/NotificationCenter";
 
-const NAV = [
-  { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/app/trucks", label: "Trucks", icon: Truck },
-  { to: "/app/drivers", label: "Drivers", icon: Users },
-  { to: "/app/trips", label: "Trips", icon: Route },
-  { to: "/app/fuel", label: "Fuel", icon: Fuel },
-  { to: "/app/maintenance", label: "Maintenance", icon: Wrench },
-  { to: "/app/contracts", label: "Contracts", icon: FileSignature },
-  { to: "/app/staff", label: "Staff", icon: UserCog },
-  { to: "/app/fastag", label: "FASTag", icon: CreditCard },
-  { to: "/app/accounting", label: "Accounting", icon: Calculator },
-  { to: "/app/compliance", label: "Compliance", icon: ShieldCheck },
-  { to: "/app/invoices", label: "Invoices", icon: Receipt },
-  { to: "/app/customers", label: "Customers", icon: Building2 },
-  { to: "/app/insights", label: "AI Insights", icon: Sparkles },
-  { to: "/app/reports", label: "Reports", icon: FileBarChart },
-  { to: "/app/settings", label: "Settings", icon: Settings },
+const NAV_GROUPS = [
+  {
+    title: "Operations",
+    items: [
+      { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
+      { to: "/app/trucks", label: "Trucks", icon: Truck },
+      { to: "/app/drivers", label: "Drivers", icon: Users },
+      { to: "/app/trips", label: "Trips", icon: Route },
+      { to: "/app/fuel", label: "Fuel", icon: Fuel },
+      { to: "/app/maintenance", label: "Maintenance", icon: Wrench },
+      { to: "/app/fastag", label: "FASTag", icon: CreditCard },
+    ],
+  },
+  {
+    title: "Finance & Accounts",
+    items: [
+      { to: "/app/invoices", label: "Invoices", icon: Receipt },
+      { to: "/app/accounting", label: "Accounting", icon: Calculator },
+      { to: "/app/contracts", label: "Contracts", icon: FileSignature },
+      { to: "/app/customers", label: "Customers", icon: Building2 },
+    ],
+  },
+  {
+    title: "Compliance & Intelligence",
+    items: [
+      { to: "/app/compliance", label: "Compliance", icon: ShieldCheck },
+      { to: "/app/insights", label: "AI Insights", icon: Sparkles },
+    ],
+  },
+  {
+    title: "Management",
+    items: [
+      { to: "/app/staff", label: "Staff", icon: UserCog },
+      { to: "/app/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
 
 export default function Layout() {
@@ -59,26 +77,33 @@ export default function Layout() {
           </div>
           <button className="lg:hidden" onClick={() => setOpen(false)} data-testid="sidebar-close"><X className="w-5 h-5" /></button>
         </div>
-        <nav className="p-3 space-y-0.5 overflow-y-auto max-h-[calc(100vh-8rem)]">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              data-testid={`nav-${n.label.toLowerCase().replace(/\s+/g, "-")}`}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors ${
-                  isActive
-                    ? "bg-primary/10 text-primary border-l-2 border-primary font-medium"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                }`
-              }
-            >
-              <n.icon className="w-4 h-4" />
-              <span className="flex-1">{n.label}</span>
-              {n.badge && <Badge variant="outline" className="text-[9px] px-1.5 py-0 uppercase tracking-wider">{n.badge}</Badge>}
-            </NavLink>
+        <nav className="p-3 space-y-4 overflow-y-auto max-h-[calc(100vh-8rem)]">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <div className="px-3 text-[10px] font-mono-tab uppercase tracking-widest text-muted-foreground/70 font-semibold">
+                {group.title}
+              </div>
+              {group.items.map((n) => (
+                <NavLink
+                  key={n.to}
+                  to={n.to}
+                  end={n.end}
+                  data-testid={`nav-${n.label.toLowerCase().replace(/\s+/g, "-")}`}
+                  onClick={() => setOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors ${
+                      isActive
+                        ? "bg-primary/10 text-primary border-l-2 border-primary font-medium"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`
+                  }
+                >
+                  <n.icon className="w-4 h-4 shrink-0" />
+                  <span className="flex-1 truncate">{n.label}</span>
+                  {n.badge && <Badge variant="outline" className="text-[9px] px-1.5 py-0 uppercase tracking-wider">{n.badge}</Badge>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="absolute bottom-0 left-0 right-0 p-3 border-t border-border bg-card">
@@ -106,7 +131,7 @@ export default function Layout() {
           <Button variant="ghost" size="icon" onClick={() => setDark(!dark)} data-testid="theme-toggle">
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </Button>
-          <NotificationCenter />
+          <Button variant="ghost" size="icon" data-testid="notifications-btn"><Bell className="w-4 h-4" /></Button>
         </header>
         <main className="p-4 lg:p-8">
           <Outlet />
