@@ -24,9 +24,9 @@ import Customers from "@/pages/Customers";
 import AIInsights from "@/pages/AIInsights";
 import Settings from "@/pages/Settings";
 import PublicTracking from "@/pages/PublicTracking";
-import ManagementCockpit from "@/pages/ManagementCockpit";
-import ComplianceAutomation from "@/pages/ComplianceAutomation";
-import ReceivablesPayables from "@/pages/ReceivablesPayables";
+import PlatformCenter from "@/pages/PlatformCenter";
+import DriverPortal from "@/pages/DriverPortal";
+import PublicShare from "@/pages/PublicShare";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -52,6 +52,7 @@ function App() {
           <Route path="/signup" element={<Signup />} />
           <Route path="/track" element={<PublicTracking />} />
           <Route path="/track/:lr" element={<PublicTracking />} />
+          <Route path="/share/:token" element={<PublicShare />} />
           <Route path="/app" element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="trucks" element={<Trucks />} />
@@ -64,14 +65,13 @@ function App() {
             <Route path="fastag" element={<Fastag />} />
             <Route path="accounting" element={<Accounting />} />
             <Route path="truck-pnl" element={<TruckPnl />} />
-            <Route path="management-cockpit" element={<ManagementCockpit />} />
-            <Route path="compliance-automation" element={<ComplianceAutomation />} />
-            <Route path="receivables-payables" element={<ReceivablesPayables />} />
             <Route path="compliance" element={<Compliance />} />
             <Route path="invoices" element={<Invoices />} />
             <Route path="customers" element={<Customers />} />
             <Route path="insights" element={<AIInsights />} />
             <Route path="settings" element={<Settings />} />
+            <Route path="platform" element={<PlatformCenter />} />
+            <Route path="driver-portal" element={<DriverPortal />} />
           </Route>
         </Routes>
       </AuthProvider>
