@@ -228,6 +228,35 @@ async def link_driver(user_id: str, body: DriverLinkIn, u: dict = Depends(get_cu
     return {"ok": True, "user": row}
 
 
+@router.post("/driver-link")
+async def link_driver_compat(body: Dict[str, str], u: dict = Depends(get_current_user)):
+    """Compatibility form of driver-linking for older frontend builds.
+
+    Accepts {user_id, driver_id} in the request body and delegates to the same
+    company-scoped validation used by the path-based endpoint.
+    """
+    _require(u, ["manager"])
+    user_id = (body.get("user_id") or "").strip()
+    driver_id = (body.get("driver_id") or "").strip()
+    if not user_id:
+        raise HTTPException(400, "Driver login is required")
+    user = await pgdb.find_one("users", {"id": user_id, "company_id": u["company_id"]})
+    if not user:
+        raise HTTPException(404, "Driver login not found")
+    if user.get("role") != "driver":
+        raise HTTPException(400, "Selected login is not a driver account")
+    if driver_id:
+        driver = await pgdb.find_one("drivers", {"id": driver_id, "company_id": u["company_id"]})
+        if not driver:
+            raise HTTPException(404, "Driver record not found")
+    row = await pgdb.update(
+        "users",
+        {"id": user_id, "company_id": u["company_id"]},
+        {"driver_id": driver_id or None},
+    )
+    await write_audit(u, "driver.link", "user", user_id, {"driver_id": driver_id or None})
+    return {"ok": True, "user": row}
+
 @router.post("/share-links")
 async def create_share_link(body: ShareLinkIn, u: dict = Depends(get_current_user)):
     _require(u, ["dispatcher", "manager"])

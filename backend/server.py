@@ -1121,7 +1121,9 @@ async def fuel_intelligence(u: dict = Depends(get_current_user)):
         return await build_fuel_intelligence(u["company_id"])
     except Exception as exc:
         log.exception("Fuel intelligence failed")
-        raise HTTPException(500, f"Fuel intelligence failed: {exc}")
+        # Keep the actual database/calculation failure visible to the authenticated
+        # frontend so deployment/schema mismatches can be diagnosed immediately.
+        raise HTTPException(500, f"Fuel intelligence failed: {type(exc).__name__}: {exc}")
 
 @api.get("/ai/fleet-analytics")
 async def fleet_analytics(u: dict = Depends(get_current_user)):
