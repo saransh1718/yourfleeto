@@ -21,7 +21,10 @@ export default function FuelPage() {
       setTrucks(Array.isArray(t.data) ? t.data : []);
       setDrivers(Array.isArray(d.data) ? d.data : []);
       setIntel(f.data || null);
-    } catch { toast.error("Fuel intelligence could not be loaded."); }
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      toast.error(detail ? `Fuel intelligence could not be loaded: ${detail}` : "Fuel intelligence could not be loaded.");
+    }
   };
 
   useEffect(() => { load(); }, []);

@@ -45,7 +45,19 @@ export default function PlatformCenter() {
 
 
   const sendEmail=async()=>{try{await api.post('/platform/communications/email',email);toast.success('Email sent');setEmail({recipient:"",subject:"",message:""})}catch(e){toast.error(e?.response?.data?.detail||'Email could not be sent')}};
-  const linkDriver = async()=>{try{await api.post(`/platform/driver-link/${linkForm.user_id}`,{driver_id:linkForm.driver_id});toast.success("Driver login linked");load()}catch(e){toast.error(e?.response?.data?.detail||"Could not link driver")}};
+  const linkDriver = async()=>{
+    if(!linkForm.user_id || !linkForm.driver_id){
+      toast.error("Select both a driver login and a driver record");
+      return;
+    }
+    try{
+      await api.post("/platform/driver-link",{user_id:linkForm.user_id,driver_id:linkForm.driver_id});
+      toast.success("Driver login linked");
+      load();
+    }catch(e){
+      toast.error(e?.response?.data?.detail || "Could not link driver");
+    }
+  };
   const createShare=async()=>{try{const r=await api.post('/platform/share-links',share);const base=window.location.origin;setShareUrl(`${base}/share/${r.data.token}`);toast.success("Secure share link created")}catch(e){toast.error(e?.response?.data?.detail||"Could not create share link")}};
   const exportCsv = async (resource) => {
     try {
@@ -85,7 +97,7 @@ export default function PlatformCenter() {
       <section className="border border-border bg-card rounded-md p-5 space-y-3">
         <div className="text-[11px] text-primary uppercase tracking-widest font-mono-tab">Driver login linking</div>
         <div className="grid grid-cols-2 gap-2">
-          <select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={linkForm.user_id} onChange={e=>setLinkForm({...linkForm,user_id:e.target.value})}><option value="">Select driver login</option>{team.filter(x=>x.role==='driver').map(x=><option key={x.id} value={x.id}>{x.name} · {x.email}</option>)}</select>
+          <select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={linkForm.user_id} onChange={e=>setLinkForm({...linkForm,user_id:e.target.value})}><option value="">Select driver login</option>{team.filter(x=>x.role==='driver').map(x=><option key={x.id} value={x.id}>{x.name} · {x.email}{x.driver_id ? " · linked" : ""}</option>)}</select>
           <select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={linkForm.driver_id} onChange={e=>setLinkForm({...linkForm,driver_id:e.target.value})}><option value="">Select driver record</option>{drivers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>
         </div><Button size="sm" onClick={linkDriver}>Link driver login</Button>
       </section>
