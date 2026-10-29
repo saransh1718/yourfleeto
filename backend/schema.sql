@@ -166,6 +166,22 @@ CREATE TABLE IF NOT EXISTS driver_settlement_payments (
 CREATE INDEX IF NOT EXISTS idx_driver_settlement_payments_company_settlement
     ON driver_settlement_payments(company_id, settlement_id);
 
+CREATE TABLE IF NOT EXISTS payables (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    vendor TEXT NOT NULL,
+    category TEXT DEFAULT 'supplier',
+    reference TEXT,
+    issue_date TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+    amount_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_payables_company_due ON payables(company_id, due_date);
 
 CREATE TABLE IF NOT EXISTS fuel (
     id TEXT PRIMARY KEY,

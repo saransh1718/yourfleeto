@@ -130,6 +130,7 @@ async def build_fleet_intelligence(company_id: str) -> Dict[str, Any]:
     rank = {"critical": 0, "important": 1, "warning": 2, "info": 3}
     issues.sort(key=lambda x: (rank.get(x["severity"], 9), x["category"], x["title"]))
     counts = {k: sum(1 for i in issues if i["severity"] == k) for k in ("critical", "important", "warning", "info")}
+    counts["warnings"] = counts["warning"]
     penalty = counts["critical"] * 18 + counts["important"] * 8 + counts["warning"] * 3
     health_score = max(0, min(100, 100 - penalty))
 

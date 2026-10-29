@@ -5,7 +5,7 @@ import db as pgdb
 from auth import get_current_user
 from truck_pnl import build_truck_pnl
 
-router = APIRouter(prefix="/api/phase2")
+router = APIRouter(prefix="/phase2", tags=["phase2"])
 
 CREATE_PAYABLES = '''
 CREATE TABLE IF NOT EXISTS payables (
@@ -137,5 +137,6 @@ async def ai_proactive(u: dict = Depends(get_current_user)):
     for r in pnl.get('rows',[]):
         if float(r.get('operating_profit') or 0)<0:
             alerts.append({'type':'profitability','priority':'medium','title':f"{r['truck'].get('reg_number')} is loss-making this month",'detail':f"Operating result ₹{float(r.get('operating_profit') or 0):,.0f}."})
+    order={'critical':0,'high':0.5,'medium':2,'low':3}
     order={'critical':0,'high':1,'medium':2,'low':3}; alerts.sort(key=lambda x:order.get(x['priority'],9))
     return {'generated_at':now.isoformat(),'count':len(alerts),'alerts':alerts[:50]}

@@ -26,7 +26,9 @@ load_dotenv(ROOT / ".env")
 
 from models import (
     Company, User, RegisterIn, LoginIn, InviteIn,
-    Truck, Driver, Staff, Trip, FuelEntry, MaintenanceEntry,
+    Truck, Driver, Staff, Trip, TripPayment, TripExpense,
+    DriverSettlement, DriverSettlementPayment,
+    FuelEntry, MaintenanceEntry,
     Contract, ContractPayment, FastagEntry, ComplianceDoc,
     Customer, Invoice, InvoiceItem, OtherIncome, OtherExpense,
 )
@@ -39,6 +41,7 @@ from fleet_ai import (
 import db as pgdb
 import storage
 from fleet_intelligence import build_fleet_intelligence
+from fuel_intelligence import build_fuel_intelligence
 from fleet_analytics import build_fleet_analytics, analytics_for_prompt
 from fleet_comparative import build_comparative_analytics
 from trip_profitability import build_trip_profitability
@@ -46,6 +49,7 @@ from report_automation import build_account_report, start_scheduler, stop_schedu
 from period_report import build_period_snapshot
 from notification_service import build_notifications
 from truck_pnl import build_truck_pnl
+from phase2_remaining import router as phase2_router
 from phase3_platform import router as phase3_router, driver_router as phase3_driver_router, public_router as phase3_public_router, write_audit
 
 app = FastAPI(title="YourFleetAI v2 API")
@@ -109,6 +113,15 @@ def _date_range_from_prompt(prompt: str):
         first = today.replace(day=1); last = first - timedelta(days=1)
         return last.replace(day=1).isoformat(), last.isoformat()
     return None, None
+
+
+def _clean_empty_strings(payload: Dict[str, Any], keep_empty: set[str] | None = None) -> Dict[str, Any]:
+    """Convert empty string values from form inputs into None so optional numeric/FK fields validate cleanly."""
+    keep = keep_empty or set()
+    return {
+        k: (None if (v == "" and k not in keep) else v)
+        for k, v in payload.items()
+    }
 
 
 # ============================================================
@@ -331,9 +344,12 @@ def make_crud(name: str, table: str, Model):
 
     @r.post("")
     async def create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+        payload = _clean_empty_strings(payload)
         payload["company_id"] = u["company_id"]
         if table in BRANCH_SCOPED_TABLES and u.get("branch_id") and u.get("role") not in ("owner", "manager"):
             payload["branch_id"] = u["branch_id"]
+        if table == "other_income" and not payload.get("source") and payload.get("category"):
+            payload["source"] = payload["category"]
         obj = Model(**payload)
         inserted = await pgdb.insert(table, obj.model_dump())
         await write_audit(u, f"{name}.create", name, inserted.get("id"))
@@ -348,6 +364,9 @@ def make_crud(name: str, table: str, Model):
 
     @r.put("/{item_id}")
     async def update(item_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+        payload = _clean_empty_strings(payload)
+        if table == "other_income" and not payload.get("source") and payload.get("category"):
+            payload["source"] = payload["category"]
         payload = pgdb.filter_model_fields(Model, payload)
         payload.pop("id", None)
         payload.pop("company_id", None)
@@ -398,6 +417,7 @@ async def compliance_upload(
     content = await file.read()
     if not content:
         raise HTTPException(400, "The uploaded file is empty")
+
     if len(content) > storage.MAX_FILE_SIZE:
         raise HTTPException(413, "File is larger than the 50 MB storage limit")
 
@@ -455,9 +475,6 @@ async def compliance_file(item_id: str, u: dict = Depends(get_current_user)):
         log.exception("Compliance download failed")
         raise HTTPException(502, str(exc))
 
-    # The storage layer currently has no separate metadata table, so infer the
-    # content type from the stored path. This is enough for browser preview and
-    # will also be replaced by the original upload metadata in the next UI step.
     lower = ref.lower()
     if lower.endswith(".pdf"):
         media_type = "application/pdf"
@@ -503,8 +520,26 @@ api.include_router(make_crud("other_expense", "other_expense", OtherExpense))
 
 
 # ============================================================
-# TRIPS (custom: auto-LR number + balance)
+# TRIPS (custom: auto-LR number + balance + lifecycle + linked payments/expenses)
 # ============================================================
+async def _recalc_trip_balance(company_id: str, trip_id: str) -> Optional[dict]:
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": company_id})
+    if not trip:
+        return None
+    additional = float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM trip_payments WHERE company_id = $1 AND trip_id = $2",
+        company_id, trip_id,
+    ) or 0)
+    freight = float(trip.get("freight_amount") or 0)
+    advance = float(trip.get("advance") or 0)
+    balance = round(max(0.0, freight - advance - additional), 2)
+    return await pgdb.update(
+        "trips",
+        {"id": trip_id, "company_id": company_id},
+        {"balance": balance, "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+
+
 @api.get("/trips")
 async def trips_list(u: dict = Depends(get_current_user)):
     return await pgdb.find_all("trips", _branch_where("trips", u), order_by="start_date DESC")
@@ -512,13 +547,20 @@ async def trips_list(u: dict = Depends(get_current_user)):
 
 @api.post("/trips")
 async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
     if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
         payload["branch_id"] = u["branch_id"]
+    if not payload.get("start_date"):
+        payload["start_date"] = payload.get("scheduled_start_date") or datetime.now(timezone.utc).date().isoformat()
     if not payload.get("lr_number"):
         c = await pgdb.count("trips", {"company_id": u["company_id"]})
         payload["lr_number"] = f"LR-{datetime.now().year}-{c + 1:05d}"
-    payload["balance"] = float(payload.get("freight_amount", 0)) - float(payload.get("advance", 0))
+    freight = float(payload.get("freight_amount") or 0)
+    advance = float(payload.get("advance") or 0)
+    payload["freight_amount"] = freight
+    payload["advance"] = advance
+    payload["balance"] = round(max(0.0, freight - advance), 2)
     obj = Trip(**payload)
     inserted = await pgdb.insert("trips", obj.model_dump())
     await write_audit(u, "trips.create", "trips", inserted.get("id"))
@@ -527,15 +569,20 @@ async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_us
 
 @api.put("/trips/{trip_id}")
 async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload = pgdb.filter_model_fields(Trip, payload)
     payload.pop("id", None); payload.pop("company_id", None)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     if "freight_amount" in payload or "advance" in payload:
         current = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
         if current:
-            f = float(payload.get("freight_amount", current.get("freight_amount") or 0))
-            a = float(payload.get("advance", current.get("advance") or 0))
-            payload["balance"] = f - a
+            f = float(payload.get("freight_amount", current.get("freight_amount") or 0) or 0)
+            a = float(payload.get("advance", current.get("advance") or 0) or 0)
+            additional = float(await pgdb.raw_fetchval(
+                "SELECT COALESCE(SUM(amount),0) FROM trip_payments WHERE company_id = $1 AND trip_id = $2",
+                u["company_id"], trip_id,
+            ) or 0)
+            payload["balance"] = round(max(0.0, f - a - additional), 2)
     row = await pgdb.update("trips", {**_branch_where("trips", u), "id": trip_id}, payload)
     if not row:
         raise HTTPException(404, "Not found")
@@ -545,8 +592,193 @@ async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(
 
 @api.delete("/trips/{trip_id}")
 async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    await pgdb.delete("trip_payments", {"company_id": cid, "trip_id": trip_id})
+    await pgdb.delete("trip_expenses", {"company_id": cid, "trip_id": trip_id})
+    await pgdb.pool().execute(
+        "UPDATE fuel SET trip_id = NULL WHERE company_id = $1 AND trip_id = $2",
+        cid, trip_id,
+    )
     await pgdb.delete("trips", {**_branch_where("trips", u), "id": trip_id})
     await write_audit(u, "trips.delete", "trips", trip_id)
+    return {"ok": True}
+
+
+@api.post("/trips/{trip_id}/start")
+async def trips_start(trip_id: str, u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    now = datetime.now(timezone.utc)
+    patch = {
+        "status": "in_transit",
+        "actual_start_at": now.isoformat(),
+        "start_date": trip.get("start_date") or now.date().isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    row = await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, patch)
+    await write_audit(u, "trips.start", "trips", trip_id)
+    return row
+
+
+@api.post("/trips/{trip_id}/complete")
+async def trips_complete(trip_id: str, u: dict = Depends(get_current_user)):
+    trip = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    now = datetime.now(timezone.utc)
+    patch = {
+        "status": "delivered",
+        "actual_end_at": now.isoformat(),
+        "end_date": now.date().isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    row = await pgdb.update("trips", {"id": trip_id, "company_id": u["company_id"]}, patch)
+    await write_audit(u, "trips.complete", "trips", trip_id)
+    return row
+
+
+@api.get("/trips/{trip_id}/summary")
+async def trips_summary(trip_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": cid})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+
+    payments = await pgdb.find_all("trip_payments", {"company_id": cid, "trip_id": trip_id}, order_by="date DESC")
+    expenses = await pgdb.find_all("trip_expenses", {"company_id": cid, "trip_id": trip_id}, order_by="date DESC")
+    fuel = await pgdb.find_all("fuel", {"company_id": cid, "trip_id": trip_id}, order_by="date DESC")
+
+    start_d = trip.get("start_date") or trip.get("scheduled_start_date")
+    end_d = trip.get("end_date") or start_d
+    maintenance = []
+    tolls = []
+    if trip.get("truck_id") and start_d and end_d:
+        maintenance = await pgdb.raw_fetch(
+            "SELECT * FROM maintenance WHERE company_id = $1 AND truck_id = $2 AND date >= $3 AND date <= $4 ORDER BY date DESC",
+            cid, trip["truck_id"], start_d, end_d,
+        )
+        tolls = await pgdb.raw_fetch(
+            "SELECT * FROM fastag WHERE company_id = $1 AND truck_id = $2 AND type = 'toll' AND date >= $3 AND date <= $4 ORDER BY date DESC",
+            cid, trip["truck_id"], start_d, end_d,
+        )
+
+    freight = round(float(trip.get("freight_amount") or 0), 2)
+    advance = round(float(trip.get("advance") or 0), 2)
+    additional_payments = round(sum(float(p.get("amount") or 0) for p in payments), 2)
+    total_received = round(advance + additional_payments, 2)
+    balance_due = round(max(0.0, freight - total_received), 2)
+
+    fuel_cost = round(sum(float(f.get("total_cost") or 0) for f in fuel), 2)
+    maintenance_cost = round(sum(float(m.get("cost") or 0) for m in maintenance), 2)
+    toll_cost = round(sum(float(t.get("amount") or 0) for t in tolls), 2)
+    trip_exp_cost = round(sum(float(e.get("amount") or 0) for e in expenses), 2)
+    total_expenses = round(fuel_cost + maintenance_cost + toll_cost + trip_exp_cost, 2)
+    estimated_profit = round(freight - total_expenses, 2)
+
+    return {
+        "trip": trip,
+        "financial": {
+            "freight": freight,
+            "advance": advance,
+            "additional_payments": additional_payments,
+            "total_received": total_received,
+            "balance_due": balance_due,
+            "fuel_cost": fuel_cost,
+            "maintenance_cost": maintenance_cost,
+            "toll_cost": toll_cost,
+            "trip_expenses": trip_exp_cost,
+            "total_expenses": total_expenses,
+            "estimated_profit": estimated_profit,
+        },
+        "payments": payments,
+        "expenses": expenses,
+        "fuel": fuel,
+        "maintenance": maintenance,
+        "tolls": tolls,
+    }
+
+
+@api.post("/trips/{trip_id}/payments")
+async def trip_payment_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": cid})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    amount = round(float(payload.get("amount") or 0), 2)
+    if amount <= 0:
+        raise HTTPException(400, "Payment amount must be greater than 0")
+    obj = TripPayment(
+        company_id=cid,
+        trip_id=trip_id,
+        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        amount=amount,
+        mode=payload.get("mode") or "bank",
+        notes=payload.get("notes"),
+    )
+    inserted = await pgdb.insert("trip_payments", obj.model_dump())
+    await _recalc_trip_balance(cid, trip_id)
+    await write_audit(u, "trip_payment.create", "trip_payments", inserted.get("id"), {"trip_id": trip_id, "amount": amount})
+    return inserted
+
+
+@api.post("/trips/{trip_id}/expenses")
+async def trip_expense_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": cid})
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+
+    category = payload.get("category") or "other"
+    exp_date = payload.get("date") or datetime.now(timezone.utc).date().isoformat()
+    if category == "fuel":
+        liters = float(payload.get("liters") or 0)
+        rate = float(payload.get("rate_per_liter") or 0)
+        if liters <= 0 or rate <= 0:
+            raise HTTPException(400, "Valid fuel liters and rate per liter are required")
+        fuel_payload = {
+            "company_id": cid,
+            "truck_id": trip["truck_id"],
+            "driver_id": trip.get("driver_id"),
+            "trip_id": trip_id,
+            "date": exp_date,
+            "liters": liters,
+            "rate_per_liter": rate,
+            "odometer": float(payload["odometer"]) if payload.get("odometer") not in (None, "") else None,
+            "location": payload.get("location") or None,
+            "notes": payload.get("description") or None,
+        }
+        return await fuel_create(fuel_payload, u)
+
+    amount = round(float(payload.get("amount") or 0), 2)
+    if amount <= 0:
+        raise HTTPException(400, "Expense amount must be greater than 0")
+    obj = TripExpense(
+        company_id=cid,
+        trip_id=trip_id,
+        date=exp_date,
+        category=category,
+        amount=amount,
+        description=payload.get("description") or None,
+    )
+    inserted = await pgdb.insert("trip_expenses", obj.model_dump())
+    await write_audit(u, "trip_expense.create", "trip_expenses", inserted.get("id"), {"trip_id": trip_id, "category": category, "amount": amount})
+    return inserted
+
+
+@api.delete("/trips/{trip_id}/{item_type}/{item_id}")
+async def trip_linked_delete(trip_id: str, item_type: str, item_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    if item_type == "payments":
+        await pgdb.delete("trip_payments", {"id": item_id, "trip_id": trip_id, "company_id": cid})
+        await _recalc_trip_balance(cid, trip_id)
+    elif item_type == "expenses":
+        await pgdb.delete("trip_expenses", {"id": item_id, "trip_id": trip_id, "company_id": cid})
+    elif item_type == "fuel":
+        await pgdb.delete("fuel", {"id": item_id, "trip_id": trip_id, "company_id": cid})
+    else:
+        raise HTTPException(400, "Unsupported linked item type")
+    await write_audit(u, f"trip_{item_type}.delete", item_type, item_id, {"trip_id": trip_id})
     return {"ok": True}
 
 
@@ -567,6 +799,187 @@ async def trips_lr(trip_id: str, u: dict = Depends(get_current_user)):
 
 
 # ============================================================
+# DRIVER SETTLEMENTS (monthly payroll + allowances + payments)
+# ============================================================
+async def _enrich_settlements(company_id: str, settlements: list[dict]) -> list[dict]:
+    if not settlements:
+        return []
+    drivers = {d["id"]: d for d in await pgdb.find_all("drivers", {"company_id": company_id}, limit=1000)}
+    payments = await pgdb.find_all("driver_settlement_payments", {"company_id": company_id}, order_by="date DESC", limit=5000)
+    by_sid: Dict[str, list[dict]] = {}
+    for p in payments:
+        by_sid.setdefault(p["settlement_id"], []).append(p)
+
+    out = []
+    for s in settlements:
+        sid = s["id"]
+        spayments = by_sid.get(sid, [])
+        paid_amount = round(sum(float(p.get("amount") or 0) for p in spayments), 2)
+        net_pay = round(float(s.get("net_pay") or 0), 2)
+        outstanding = round(max(0.0, net_pay - paid_amount), 2)
+        driver = drivers.get(s.get("driver_id")) or {}
+        out.append({
+            **s,
+            "driver_name": driver.get("name") or "Unknown Driver",
+            "paid_amount": paid_amount,
+            "outstanding": outstanding,
+            "payments": spayments,
+        })
+    return out
+
+
+@api.get("/driver-settlements")
+async def driver_settlements_list(month: Optional[str] = None, u: dict = Depends(get_current_user)):
+    where: Dict[str, Any] = {"company_id": u["company_id"]}
+    if month:
+        where["month"] = month
+    rows = await pgdb.find_all("driver_settlements", where, order_by="created_at ASC", limit=1000)
+    return await _enrich_settlements(u["company_id"], rows)
+
+
+@api.post("/driver-settlements/generate")
+async def driver_settlements_generate(month: str, u: dict = Depends(get_current_user)):
+    if not re.fullmatch(r"20\d{2}-\d{2}", month or ""):
+        raise HTTPException(400, "month must be YYYY-MM")
+    cid = u["company_id"]
+    drivers = await pgdb.find_all("drivers", {"company_id": cid, "status": "active"}, limit=1000)
+    existing = await pgdb.find_all("driver_settlements", {"company_id": cid, "month": month}, limit=1000)
+    existing_driver_ids = {s["driver_id"] for s in existing}
+
+    like = f"{month}%"
+    created = 0
+    for d in drivers:
+        if d["id"] in existing_driver_ids:
+            continue
+        allowance = float(await pgdb.raw_fetchval(
+            """
+            SELECT COALESCE(SUM(te.amount), 0)
+            FROM trip_expenses te
+            JOIN trips t ON t.id = te.trip_id AND t.company_id = te.company_id
+            WHERE te.company_id = $1 AND t.driver_id = $2 AND te.category = 'driver_allowance' AND te.date LIKE $3
+            """,
+            cid, d["id"], like,
+        ) or 0)
+        base_salary = float(d.get("salary") or 0)
+        net_pay = round(base_salary + allowance, 2)
+        obj = DriverSettlement(
+            company_id=cid,
+            driver_id=d["id"],
+            month=month,
+            base_salary=base_salary,
+            trip_allowance=round(allowance, 2),
+            bonus=0,
+            deductions=0,
+            advance_recovery=0,
+            net_pay=net_pay,
+            status="draft",
+        )
+        await pgdb.insert("driver_settlements", obj.model_dump())
+        created += 1
+
+    await write_audit(u, "driver_settlements.generate", "driver_settlements", None, {"month": month, "created": created})
+    return {"created": created, "month": month}
+
+
+@api.get("/driver-settlements/{settlement_id}")
+async def driver_settlement_get(settlement_id: str, u: dict = Depends(get_current_user)):
+    s = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": u["company_id"]})
+    if not s:
+        raise HTTPException(404, "Settlement not found")
+    enriched = await _enrich_settlements(u["company_id"], [s])
+    return enriched[0]
+
+
+@api.put("/driver-settlements/{settlement_id}")
+async def driver_settlement_update(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    existing = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not existing:
+        raise HTTPException(404, "Settlement not found")
+
+    base_salary = float(payload.get("base_salary", existing.get("base_salary") or 0) or 0)
+    trip_allowance = float(payload.get("trip_allowance", existing.get("trip_allowance") or 0) or 0)
+    bonus = float(payload.get("bonus", existing.get("bonus") or 0) or 0)
+    deductions = float(payload.get("deductions", existing.get("deductions") or 0) or 0)
+    advance_recovery = float(payload.get("advance_recovery", existing.get("advance_recovery") or 0) or 0)
+    net_pay = round(max(0.0, base_salary + trip_allowance + bonus - deductions - advance_recovery), 2)
+
+    paid = float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM driver_settlement_payments WHERE company_id = $1 AND settlement_id = $2",
+        cid, settlement_id,
+    ) or 0)
+    status = payload.get("status") or existing.get("status") or "draft"
+    if paid >= net_pay and net_pay > 0:
+        status = "paid"
+
+    patch = {
+        "base_salary": round(base_salary, 2),
+        "trip_allowance": round(trip_allowance, 2),
+        "bonus": round(bonus, 2),
+        "deductions": round(deductions, 2),
+        "advance_recovery": round(advance_recovery, 2),
+        "net_pay": net_pay,
+        "status": status,
+        "notes": payload.get("notes", existing.get("notes")),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    row = await pgdb.update("driver_settlements", {"id": settlement_id, "company_id": cid}, patch)
+    await write_audit(u, "driver_settlements.update", "driver_settlements", settlement_id)
+    enriched = await _enrich_settlements(cid, [row])
+    return enriched[0]
+
+
+@api.post("/driver-settlements/{settlement_id}/payments")
+async def driver_settlement_payment_create(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    s = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if not s:
+        raise HTTPException(404, "Settlement not found")
+    amount = round(float(payload.get("amount") or 0), 2)
+    if amount <= 0:
+        raise HTTPException(400, "Payment amount must be greater than 0")
+    obj = DriverSettlementPayment(
+        company_id=cid,
+        settlement_id=settlement_id,
+        date=payload.get("date") or datetime.now(timezone.utc).date().isoformat(),
+        amount=amount,
+        mode=payload.get("mode") or "bank",
+        notes=payload.get("notes"),
+    )
+    inserted = await pgdb.insert("driver_settlement_payments", obj.model_dump())
+    paid = float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM driver_settlement_payments WHERE company_id = $1 AND settlement_id = $2",
+        cid, settlement_id,
+    ) or 0)
+    new_status = "paid" if paid >= float(s.get("net_pay") or 0) else ("approved" if s.get("status") == "draft" else s.get("status"))
+    await pgdb.update("driver_settlements", {"id": settlement_id, "company_id": cid}, {
+        "status": new_status,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await write_audit(u, "driver_settlement_payment.create", "driver_settlement_payments", inserted.get("id"), {"settlement_id": settlement_id, "amount": amount})
+    return inserted
+
+
+@api.delete("/driver-settlements/{settlement_id}/payments/{payment_id}")
+async def driver_settlement_payment_delete(settlement_id: str, payment_id: str, u: dict = Depends(get_current_user)):
+    cid = u["company_id"]
+    await pgdb.delete("driver_settlement_payments", {"id": payment_id, "settlement_id": settlement_id, "company_id": cid})
+    s = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
+    if s:
+        paid = float(await pgdb.raw_fetchval(
+            "SELECT COALESCE(SUM(amount),0) FROM driver_settlement_payments WHERE company_id = $1 AND settlement_id = $2",
+            cid, settlement_id,
+        ) or 0)
+        if s.get("status") == "paid" and paid < float(s.get("net_pay") or 0):
+            await pgdb.update("driver_settlements", {"id": settlement_id, "company_id": cid}, {
+                "status": "approved",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+    await write_audit(u, "driver_settlement_payment.delete", "driver_settlement_payments", payment_id, {"settlement_id": settlement_id})
+    return {"ok": True}
+
+
+# ============================================================
 # FUEL (custom: mileage + anomaly)
 # ============================================================
 @api.get("/fuel")
@@ -576,10 +989,11 @@ async def fuel_list(u: dict = Depends(get_current_user)):
 
 @api.post("/fuel")
 async def fuel_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
     # Find prior fuel entry for this truck
     prior_rows = await pgdb.raw_fetch(
-        "SELECT * FROM fuel WHERE company_id = $1 AND truck_id = $2 ORDER BY date DESC LIMIT 1",
+        "SELECT * FROM fuel WHERE company_id = $1 AND truck_id = $2 ORDER BY date DESC, created_at DESC LIMIT 1",
         u["company_id"], payload["truck_id"],
     )
     prior = prior_rows[0] if prior_rows else None
@@ -598,6 +1012,7 @@ async def fuel_create(payload: Dict[str, Any], u: dict = Depends(get_current_use
 
 @api.put("/fuel/{fid}")
 async def fuel_update(fid: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload = pgdb.filter_model_fields(FuelEntry, payload)
     payload.pop("id", None); payload.pop("company_id", None)
     existing = await pgdb.find_one("fuel", {"id": fid, "company_id": u["company_id"]})
@@ -643,6 +1058,7 @@ async def inv_list(u: dict = Depends(get_current_user)):
 
 @api.post("/invoices")
 async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
     if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
         payload["branch_id"] = u["branch_id"]
@@ -672,6 +1088,7 @@ async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user
 
 @api.put("/invoices/{iid}")
 async def inv_update(iid: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    payload = _clean_empty_strings(payload)
     payload = pgdb.filter_model_fields(Invoice, payload)
     payload.pop("id", None); payload.pop("company_id", None)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -759,6 +1176,9 @@ async def dashboard(u: dict = Depends(get_current_user)):
         cid,
     )
 
+    trucks_all = await pgdb.find_all("trucks", {"company_id": cid}, limit=1000)
+    truck_reg_map = {t["id"]: t.get("reg_number") for t in trucks_all}
+
     fastag_rows = await pgdb.raw_fetch(
         """
         SELECT truck_id,
@@ -767,7 +1187,15 @@ async def dashboard(u: dict = Depends(get_current_user)):
         """,
         cid,
     )
-    low_fastag = [{"truck_id": r["truck_id"], "balance": float(r["balance"] or 0)} for r in fastag_rows if float(r["balance"] or 0) < 1000][:10]
+    low_fastag = [
+        {
+            "truck_id": r["truck_id"],
+            "reg_number": truck_reg_map.get(r["truck_id"]),
+            "balance": float(r["balance"] or 0),
+        }
+        for r in fastag_rows
+        if float(r["balance"] or 0) < 1000
+    ][:10]
 
     return {
         "trucks_total": trucks_total,
@@ -834,8 +1262,22 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
         "SELECT COALESCE(SUM(cost),0) FROM maintenance WHERE company_id = $1 AND date LIKE $2", cid, like) or 0)
     toll_cost = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(amount),0) FROM fastag WHERE company_id = $1 AND date LIKE $2 AND type = 'toll'", cid, like) or 0)
-    driver_sal = float(await pgdb.raw_fetchval(
-        "SELECT COALESCE(SUM(salary),0) FROM drivers WHERE company_id = $1 AND status = 'active'", cid) or 0)
+    trip_exp_total = float(await pgdb.raw_fetchval(
+        "SELECT COALESCE(SUM(amount),0) FROM trip_expenses WHERE company_id = $1 AND date LIKE $2", cid, like) or 0)
+
+    settlement_count = int(await pgdb.raw_fetchval(
+        "SELECT COUNT(*) FROM driver_settlements WHERE company_id = $1 AND month = $2 AND status IN ('approved', 'paid')",
+        cid, month,
+    ) or 0)
+    if settlement_count > 0:
+        driver_sal = float(await pgdb.raw_fetchval(
+            "SELECT COALESCE(SUM(GREATEST(0, base_salary + bonus - deductions - advance_recovery)),0) FROM driver_settlements WHERE company_id = $1 AND month = $2 AND status IN ('approved', 'paid')",
+            cid, month,
+        ) or 0)
+    else:
+        driver_sal = float(await pgdb.raw_fetchval(
+            "SELECT COALESCE(SUM(salary),0) FROM drivers WHERE company_id = $1 AND status = 'active'", cid) or 0)
+
     staff_sal = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(salary),0) FROM staff WHERE company_id = $1 AND status = 'active'", cid) or 0)
     contract_inv = float(await pgdb.raw_fetchval(
@@ -847,13 +1289,14 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
     other_exp_rows = await pgdb.find_all("other_expense", {"company_id": cid, "month": month})
 
     total_income = trip_rev + contract_rev + other_income_total
-    total_expense = fuel_cost + maint_cost + toll_cost + driver_sal + staff_sal + contract_inv + other_exp_total
+    total_expense = fuel_cost + maint_cost + toll_cost + driver_sal + staff_sal + contract_inv + trip_exp_total + other_exp_total
     return {
         "month": month,
         "income": {
             "trip_revenue": trip_rev,
             "contract_payments": contract_rev,
             "other_income": other_income_total,
+            "other_income_entries": other_inc_rows,
             "total": total_income,
         },
         "expense": {
@@ -863,7 +1306,9 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
             "driver_salaries": driver_sal,
             "staff_salaries": staff_sal,
             "contract_investment": contract_inv,
+            "trip_expenses": trip_exp_total,
             "other_expenses": other_exp_total,
+            "other_expense_entries": other_exp_rows,
             "total": total_expense,
         },
         "profit": total_income - total_expense,
@@ -959,7 +1404,6 @@ async def fuel_anomalies(u: dict = Depends(get_current_user)):
     )
 
 
-import re
 import base64
 import io
 from reportlab.lib.pagesizes import A4
@@ -1112,8 +1556,6 @@ async def notifications(u: dict = Depends(get_current_user)):
         raise HTTPException(500, f"Notification build failed: {exc}")
 
 
-
-
 @api.get("/ai/fuel-intelligence")
 async def fuel_intelligence(u: dict = Depends(get_current_user)):
     """Deterministic fuel efficiency, cost, linkage and anomaly intelligence."""
@@ -1124,6 +1566,7 @@ async def fuel_intelligence(u: dict = Depends(get_current_user)):
         # Keep the actual database/calculation failure visible to the authenticated
         # frontend so deployment/schema mismatches can be diagnosed immediately.
         raise HTTPException(500, f"Fuel intelligence failed: {type(exc).__name__}: {exc}")
+
 
 @api.get("/ai/fleet-analytics")
 async def fleet_analytics(u: dict = Depends(get_current_user)):
@@ -1178,9 +1621,6 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     if not prompt_text:
         prompt_text = "Give me a quick fleet ops tip"
 
-    # Answer exact database questions BEFORE building the broad AI context.
-    # This is important: a simple question such as "How many trucks do I have?"
-    # must not depend on unrelated tables, context limits, or Gemini.
     try:
         deterministic = await deterministic_fleet_answer(prompt_text, u["company_id"])
     except Exception as exc:
@@ -1248,9 +1688,6 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     pdf_requested = wants_pdf(prompt_text)
     kind = report_kind(prompt_text)
 
-    # Existing, working feature: merge the real private compliance files for a
-    # specific truck. This is intentionally separate from the generic report
-    # path so the AI never fabricates or reproduces document contents.
     if pdf_requested and reg_query and looks_like_document_pack(prompt_text):
         trucks = await pgdb.find_all("trucks", {"company_id": u["company_id"]}, limit=500)
         truck = next((t for t in trucks if t.get("reg_number", "").replace(" ", "").upper() == reg_query), None)
@@ -1278,8 +1715,6 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
             "report_type": "document_pack",
         }
 
-    # For every other question, let Gemini understand the user's language but
-    # force it to answer from verified company-scoped facts supplied below.
     if intelligence is not None:
         context["fleet_intelligence"] = intelligence
     if period_snapshot is not None:
@@ -1289,12 +1724,8 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
     if trip_profit is not None:
         context["trip_profitability"] = trip_profit
     if analytics is not None:
-        # Pass a bounded, deterministic performance view to the LLM instead of
-        # asking it to reconstruct cross-module metrics from raw rows.
         context["fleet_analytics"] = analytics_for_prompt(analytics, prompt_text)
     context_json = json.dumps(context, ensure_ascii=False, default=str)
-    # Avoid pathological prompts on very large fleets while retaining the most
-    # useful server-side summaries and recent/targeted records.
     if len(context_json) > 90000:
         context_json = context_json[:90000] + "\n[Context truncated by server]"
 
@@ -1331,10 +1762,10 @@ async def ai_quick_alert(body: AIRequest, u: dict = Depends(get_current_user)):
             })
         except Exception as exc:
             log.exception("Fleet report PDF generation failed")
-            # The answer is still useful even if PDF rendering fails.
             result["pdf_error"] = str(exc)
 
     return result
+
 
 # ============================================================
 # PUBLIC TRACKING
@@ -1345,6 +1776,7 @@ async def public_track(lr_number: str):
     if not trip:
         raise HTTPException(404, "LR not found")
     truck = await pgdb.find_one("trucks", {"id": trip["truck_id"]}) if trip.get("truck_id") else None
+    driver = await pgdb.find_one("drivers", {"id": trip["driver_id"]}) if trip.get("driver_id") else None
     company = await pgdb.find_one("companies", {"id": trip["company_id"]})
     return {
         "lr_number": trip["lr_number"],
@@ -1356,6 +1788,7 @@ async def public_track(lr_number: str):
         "goods": trip.get("goods"),
         "weight_tons": trip.get("weight_tons"),
         "truck_reg": truck.get("reg_number") if truck else None,
+        "driver": {"name": driver.get("name"), "phone": driver.get("phone")} if driver else None,
         "carrier": company.get("name") if company else None,
     }
 
@@ -1474,6 +1907,7 @@ async def shutdown():
 
 
 # --- Router + CORS ---
+api.include_router(phase2_router)
 api.include_router(phase3_router)
 api.include_router(phase3_driver_router)
 api.include_router(phase3_public_router)

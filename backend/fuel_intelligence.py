@@ -43,7 +43,6 @@ async def build_fuel_intelligence(company_id: str) -> Dict[str, Any]:
     )
     truck_map = {str(t.get("id")): t for t in trucks}
     driver_map = {str(d.get("id")): d for d in drivers}
-    trip_map = {str(t.get("id")): t for t in trips}
 
     # Recompute observed km/L from odometer sequence for intelligence. This avoids
     # depending on a stale mileage value if an old fuel entry was edited/deleted.
@@ -58,7 +57,7 @@ async def build_fuel_intelligence(company_id: str) -> Dict[str, Any]:
     linked_trip_count = 0
 
     for tid, entries in by_truck.items():
-        entries.sort(key=lambda x: (str(x.get("date") or ""), _num(x.get("odometer"))))
+        entries.sort(key=lambda x: (str(x.get("date") or ""), str(x.get("created_at") or ""), _num(x.get("odometer"))))
         liters = sum(_num(x.get("liters")) for x in entries)
         cost = sum(_num(x.get("total_cost")) for x in entries)
         mileages = []
@@ -66,17 +65,34 @@ async def build_fuel_intelligence(company_id: str) -> Dict[str, Any]:
         for f in entries:
             odo = _num(f.get("odometer"))
             ltr = _num(f.get("liters"))
+            stored_mileage = _num(f.get("mileage"))
             observed = None
             if odo > 0 and last_odo is not None and odo > last_odo and ltr > 0:
                 observed = (odo - last_odo) / ltr
+            elif stored_mileage > 0:
+                observed = stored_mileage
+
+            if observed is not None and observed > 0:
                 mileages.append(observed)
-                # Keep the existing anomaly threshold semantics, while also flagging
-                # large deviations from this truck's observed average later.
-                if observed < 3 or observed > 12:
-                    anomaly_rows.append({"fuel_id": f.get("id"), "truck_id": tid,
-                                         "registration": truck_map.get(tid, {}).get("reg_number"),
-                                         "date": f.get("date"), "mileage": round(observed, 2),
-                                         "reason": "Outside expected 3–12 km/L range"})
+                if observed < 3 or observed > 12 or bool(f.get("anomaly")):
+                    anomaly_rows.append({
+                        "fuel_id": f.get("id"),
+                        "truck_id": tid,
+                        "registration": truck_map.get(tid, {}).get("reg_number") or "Unknown truck",
+                        "date": f.get("date"),
+                        "mileage": round(observed, 2),
+                        "reason": "Outside expected 3–12 km/L range",
+                    })
+            elif bool(f.get("anomaly")):
+                anomaly_rows.append({
+                    "fuel_id": f.get("id"),
+                    "truck_id": tid,
+                    "registration": truck_map.get(tid, {}).get("reg_number") or "Unknown truck",
+                    "date": f.get("date"),
+                    "mileage": round(stored_mileage, 2) if stored_mileage else None,
+                    "reason": "Flagged fuel anomaly",
+                })
+
             if odo > 0:
                 last_odo = odo
             did = f.get("driver_id")
@@ -108,9 +124,6 @@ async def build_fuel_intelligence(company_id: str) -> Dict[str, Any]:
 
     # Add truck-level deviation anomalies only when there are enough observations.
     for row in truck_rows:
-        samples = [a["mileage"] for a in anomaly_rows if a["truck_id"] == row["truck_id"]]
-        # Existing range anomalies remain authoritative; do not manufacture a flag
-        # from a tiny sample.
         if row["average_mileage"] and row["mileage_samples"] >= 3:
             row["efficiency_band"] = "healthy" if 4 <= row["average_mileage"] <= 9 else "review"
         else:
@@ -156,7 +169,7 @@ async def build_fuel_intelligence(company_id: str) -> Dict[str, Any]:
         "monthly": monthly_out,
         "anomalies": anomaly_rows[:100],
         "notes": [
-            "Mileage intelligence uses consecutive odometer readings for the same truck.",
+            "Mileage intelligence uses consecutive odometer readings for the same truck (with fallback to recorded entry mileage).",
             "A mileage sample is flagged when it is below 3 km/L or above 12 km/L, matching the existing Fuel Log anomaly rule.",
             "Trip-linked fuel is counted from the actual fuel.trip_id relationship; it is not duplicated into another fuel ledger.",
             "Fuel cost per trip km uses recorded fleet trip distance and is a fleet-level indicator, not a fabricated truck allocation.",

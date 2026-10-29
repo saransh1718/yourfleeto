@@ -13,6 +13,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _today_iso() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 class Base(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=_uid)
@@ -106,7 +110,7 @@ class Trip(Base):
     driver_id: Optional[str] = None
     from_location: str
     to_location: str
-    start_date: str
+    start_date: str = Field(default_factory=_today_iso)
     end_date: Optional[str] = None
     distance_km: Optional[float] = 0
     freight_amount: float = 0
