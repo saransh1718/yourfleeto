@@ -1,20 +1,22 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
   UserCog, CreditCard, Calculator, ShieldCheck, Receipt, Building2,
-  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Bell, Shield, Smartphone
+  Sparkles, Settings, LogOut, Menu, X, Sun, Moon, Shield, Smartphone,
+  Gauge, Wallet, ArrowLeftRight, FileBarChart2, ShieldAlert
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useState, useEffect } from "react";
+import NotificationCenter from "@/components/NotificationCenter";
 
 const NAV_GROUPS = [
   {
     title: "Operations",
     items: [
       { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
+      { to: "/app/cockpit", label: "Owner Cockpit", icon: Gauge },
       { to: "/app/trucks", label: "Trucks", icon: Truck },
       { to: "/app/drivers", label: "Drivers", icon: Users },
       { to: "/app/trips", label: "Trips", icon: Route },
@@ -27,8 +29,10 @@ const NAV_GROUPS = [
     title: "Finance & Accounts",
     items: [
       { to: "/app/invoices", label: "Invoices", icon: Receipt },
+      { to: "/app/receivables-payables", label: "Receivables & Payables", icon: ArrowLeftRight },
       { to: "/app/accounting", label: "Accounting", icon: Calculator },
       { to: "/app/truck-pnl", label: "Truck P&L", icon: Calculator },
+      { to: "/app/driver-settlements", label: "Driver Settlements", icon: Wallet },
       { to: "/app/contracts", label: "Contracts", icon: FileSignature },
       { to: "/app/customers", label: "Customers", icon: Building2 },
     ],
@@ -37,7 +41,9 @@ const NAV_GROUPS = [
     title: "Compliance & Intelligence",
     items: [
       { to: "/app/compliance", label: "Compliance", icon: ShieldCheck },
+      { to: "/app/compliance-automation", label: "Compliance Alerts", icon: ShieldAlert },
       { to: "/app/insights", label: "AI Insights", icon: Sparkles },
+      { to: "/app/reports", label: "Reports", icon: FileBarChart2 },
     ],
   },
   {
@@ -134,7 +140,7 @@ export default function Layout() {
           <Button variant="ghost" size="icon" onClick={() => setDark(!dark)} data-testid="theme-toggle">
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </Button>
-          <Button variant="ghost" size="icon" data-testid="notifications-btn"><Bell className="w-4 h-4" /></Button>
+          <NotificationCenter />
         </header>
         <main className="p-4 lg:p-8">
           <Outlet />

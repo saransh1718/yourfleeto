@@ -14,7 +14,7 @@ import { EmptyState } from "@/components/Shared";
 
 /**
  * Generic CRUD table.
- * fields = [{key,label,type,options?,required?,step?}]
+ * fields = [{key,label,type,options?,required?,step?,accept?}]
  * columns = [{key,label,render?(value,row)}]
  */
 export default function CrudTable({ endpoint, title, fields, columns, initial = {}, testIdPrefix, onDataChange }) {
@@ -23,6 +23,7 @@ export default function CrudTable({ endpoint, title, fields, columns, initial = 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({});
+  const [fileMap, setFileMap] = useState({});
   const [q, setQ] = useState("");
 
   const load = async () => {
@@ -36,31 +37,58 @@ export default function CrudTable({ endpoint, title, fields, columns, initial = 
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
-  const startAdd = () => { setEditing(null); setForm({ ...initial }); setOpen(true); };
-  const startEdit = (row) => { setEditing(row); setForm({ ...row }); setOpen(true); };
+  const startAdd = () => { setEditing(null); setForm({ ...initial }); setFileMap({}); setOpen(true); };
+  const startEdit = (row) => { setEditing(row); setForm({ ...row }); setFileMap({}); setOpen(true); };
 
   const submit = async () => {
     try {
       const payload = { ...form };
-// coerce numbers, and convert placeholder "__none__" selects back to empty
-fields.forEach((f) => {
-  if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
-    payload[f.key] = Number(payload[f.key]);
-  }
-  if (f.type === "select" && payload[f.key] === "__none__") {
-    payload[f.key] = "";
-  }
-});
-      if (editing) await api.put(`/${endpoint}/${editing.id}`, payload);
-      else await api.post(`/${endpoint}`, payload);
+      fields.forEach((f) => {
+        if (f.type === "file") {
+          delete payload[f.key];
+          return;
+        }
+        if (f.type === "number") {
+          if (payload[f.key] !== undefined && payload[f.key] !== "" && payload[f.key] !== null) {
+            payload[f.key] = Number(payload[f.key]);
+          } else {
+            delete payload[f.key];
+          }
+        }
+        if (f.type === "select" && (payload[f.key] === "__none__" || payload[f.key] === "")) {
+          payload[f.key] = null;
+        }
+      });
+
+      let saved;
+      if (editing) {
+        const res = await api.put(`/${endpoint}/${editing.id}`, payload);
+        saved = res.data;
+      } else {
+        const res = await api.post(`/${endpoint}`, payload);
+        saved = res.data;
+      }
+
+      if (endpoint === "compliance" && fileMap.file && saved?.id) {
+        const body = new FormData();
+        body.append("file", fileMap.file, fileMap.file.name);
+        await api.post(`/compliance/${saved.id}/upload`, body);
+        window.dispatchEvent(new Event("compliance:refresh"));
+      }
+
       toast.success(editing ? "Updated" : "Created");
-      setOpen(false); load();
+      setOpen(false);
+      setFileMap({});
+      load();
     } catch (e) { toast.error(e?.response?.data?.detail || "Save failed"); }
   };
 
   const del = async (row) => {
     if (!window.confirm("Delete this record?")) return;
     await api.delete(`/${endpoint}/${row.id}`);
+    if (endpoint === "compliance") {
+      window.dispatchEvent(new Event("compliance:refresh"));
+    }
     toast.success("Deleted");
     load();
   };
@@ -91,15 +119,15 @@ fields.forEach((f) => {
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/50">
-                {columns.map((c) => <TableHead key={c.key} className="text-[11px] uppercase tracking-widest font-mono-tab">{c.label}</TableHead>)}
+                {columns.map((c, idx) => <TableHead key={`${c.key}-${idx}`} className="text-[11px] uppercase tracking-widest font-mono-tab">{c.label}</TableHead>)}
                 <TableHead className="w-24 text-right text-[11px] uppercase tracking-widest font-mono-tab">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filtered.map((r) => (
                 <TableRow key={r.id} data-testid={`${testIdPrefix}-row-${r.id}`} className="hover:bg-muted/30">
-                  {columns.map((c) => (
-                    <TableCell key={c.key} className="align-top py-3">
+                  {columns.map((c, idx) => (
+                    <TableCell key={`${c.key}-${idx}`} className="align-top py-3">
                       {c.render ? c.render(r[c.key], r) : (r[c.key] ?? "—")}
                     </TableCell>
                   ))}
@@ -137,8 +165,16 @@ fields.forEach((f) => {
                   </Select>
                 ) : f.type === "textarea" ? (
                   <Textarea id={f.key} value={form[f.key] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} data-testid={`${testIdPrefix}-field-${f.key}`} />
+                ) : f.type === "file" ? (
+                  <Input
+                    id={f.key}
+                    type="file"
+                    accept={f.accept}
+                    onChange={(e) => setFileMap({ ...fileMap, [f.key]: e.target.files?.[0] || null })}
+                    data-testid={`${testIdPrefix}-field-${f.key}`}
+                  />
                 ) : (
-                  <Input id={f.key} type={f.type || "text"} step={f.step} value={form[f.key] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} data-testid={`${testIdPrefix}-field-${f.key}`} />
+                  <Input id={f.key} type={f.type || "text"} step={f.step} placeholder={f.placeholder} value={form[f.key] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} data-testid={`${testIdPrefix}-field-${f.key}`} />
                 )}
               </div>
             ))}
