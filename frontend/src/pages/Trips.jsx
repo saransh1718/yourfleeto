@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Search, Play, CheckCircle2, Eye, Pencil, Trash2, CreditCard, Receipt, FileText, XCircle } from "lucide-react";
+import { Plus, Search, Play, CheckCircle2, Eye, Pencil, Trash2, CreditCard, Receipt } from "lucide-react";
 import { toast } from "sonner";
 
 const statusMeta = {
@@ -68,10 +68,13 @@ export default function Trips() {
   const load = async () => {
     setLoading(true);
     try {
-      const [t, d, c, r] = await Promise.all([
+      const [tripsRes, trucksRes, driversRes, customersRes] = await Promise.all([
         api.get("/trips"), api.get("/trucks"), api.get("/drivers"), api.get("/customers"),
       ]);
-      setTrips(t.data); setTrucks(d.data); setDrivers(d.data); setCustomers(c.data);
+      setTrips(tripsRes.data || []);
+      setTrucks(trucksRes.data || []);
+      setDrivers(driversRes.data || []);
+      setCustomers(customersRes.data || []);
     } catch (e) {
       toast.error("Failed to load trip data");
     } finally { setLoading(false); }

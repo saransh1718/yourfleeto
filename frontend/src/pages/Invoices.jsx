@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, CreditCard } from "lucide-react";
 import { statusBadge } from "@/components/CrudTable";
 
 export default function Invoices() {
@@ -16,6 +16,7 @@ export default function Invoices() {
   const [customers, setCustomers] = useState([]);
   const [aging, setAging] = useState({});
   const [open, setOpen] = useState(false);
+  const [payOpen, setPayOpen] = useState(null);
   const [form, setForm] = useState({ items: [{ description: "", quantity: 1, rate: 0, amount: 0 }], gst_rate: 5, interstate: false });
 
   const load = () => {
@@ -49,6 +50,21 @@ export default function Invoices() {
     } catch (e) { toast.error(e?.response?.data?.detail || "Failed"); }
   };
 
+  const updatePayment = async () => {
+    if (!payOpen) return;
+    try {
+      const paid = Number(payOpen.amount_paid || 0);
+      const total = Number(payOpen.total || 0);
+      const status = payOpen.status || (paid >= total && total > 0 ? "paid" : paid > 0 ? "partial" : "sent");
+      await api.put(`/invoices/${payOpen.id}`, { amount_paid: paid, status });
+      toast.success("Invoice updated");
+      setPayOpen(null);
+      load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Could not update invoice");
+    }
+  };
+
   const del = async (id) => {
     if (!window.confirm("Delete?")) return;
     await api.delete(`/invoices/${id}`);
@@ -75,7 +91,7 @@ export default function Invoices() {
           <TableHeader>
             <TableRow>
               <TableHead>Invoice #</TableHead><TableHead>Customer</TableHead><TableHead>Issue</TableHead>
-              <TableHead>Due</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead><TableHead></TableHead>
+              <TableHead>Due</TableHead><TableHead>Total</TableHead><TableHead>Paid</TableHead><TableHead>Status</TableHead><TableHead></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -86,11 +102,15 @@ export default function Invoices() {
                 <TableCell>{r.issue_date}</TableCell>
                 <TableCell>{r.due_date}</TableCell>
                 <TableCell className="font-mono-tab">{inr(r.total)}</TableCell>
+                <TableCell className="font-mono-tab">{inr(r.amount_paid || 0)}</TableCell>
                 <TableCell>{statusBadge(r.status)}</TableCell>
-                <TableCell><Button size="icon" variant="ghost" onClick={() => del(r.id)} data-testid={`invoice-delete-${r.id}`}><Trash2 className="w-4 h-4 text-destructive" /></Button></TableCell>
+                <TableCell className="text-right space-x-1">
+                  <Button size="icon" variant="ghost" title="Record payment / status" onClick={() => setPayOpen({ ...r })} data-testid={`invoice-pay-${r.id}`}><CreditCard className="w-4 h-4" /></Button>
+                  <Button size="icon" variant="ghost" onClick={() => del(r.id)} data-testid={`invoice-delete-${r.id}`}><Trash2 className="w-4 h-4 text-destructive" /></Button>
+                </TableCell>
               </TableRow>
             ))}
-            {rows.length === 0 && <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-8">No invoices yet.</TableCell></TableRow>}
+            {rows.length === 0 && <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-8">No invoices yet.</TableCell></TableRow>}
           </TableBody>
         </Table>
       </div>
@@ -140,6 +160,47 @@ export default function Invoices() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={submit} data-testid="invoice-save-btn">Create Invoice</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!payOpen} onOpenChange={(v) => !v && setPayOpen(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Update Invoice · {payOpen?.invoice_number}</DialogTitle>
+            <DialogDescription>Total invoice value: {inr(payOpen?.total)}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label className="text-xs">Amount Paid (₹)</Label>
+              <Input
+                type="number"
+                value={payOpen?.amount_paid ?? 0}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const num = Number(val || 0);
+                  const total = Number(payOpen?.total || 0);
+                  const autoStatus = num >= total && total > 0 ? "paid" : num > 0 ? "partial" : payOpen?.status;
+                  setPayOpen({ ...payOpen, amount_paid: val, status: autoStatus });
+                }}
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Status</Label>
+              <select
+                className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm"
+                value={payOpen?.status || "draft"}
+                onChange={(e) => setPayOpen({ ...payOpen, status: e.target.value })}
+              >
+                {["draft", "sent", "partial", "paid", "overdue"].map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPayOpen(null)}>Cancel</Button>
+            <Button onClick={updatePayment}>Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -22,7 +22,7 @@ export default function Fastag() {
       <PageHeader title="FASTag" subtitle="Recharges & toll deductions with per-truck balance." testId="fastag-header" />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         {trucks.slice(0, 4).map(t => (
-          <StatTile key={t.id} testId={`fastag-balance-${t.id}`} label={t.reg_number} value={inr(balances[t.id] || 0)} sub="Balance" accent={balances[t.id] < 1000 ? "secondary" : "primary"} />
+          <StatTile key={t.id} testId={`fastag-balance-${t.id}`} label={t.reg_number} value={inr(balances[t.id] || 0)} sub="Balance" accent={(balances[t.id] || 0) < 1000 ? "secondary" : "primary"} />
         ))}
       </div>
       <CrudTable
@@ -30,6 +30,7 @@ export default function Fastag() {
         title="FASTag Entry"
         testIdPrefix="fastag"
         initial={{ type: "recharge" }}
+        onDataChange={(data) => Array.isArray(data) && setEntries(data)}
         fields={[
           { key: "truck_id", label: "Truck", type: "select", required: true, options: trucks.map(t => ({ value: t.id, label: t.reg_number })) },
           { key: "date", label: "Date", type: "date", required: true },

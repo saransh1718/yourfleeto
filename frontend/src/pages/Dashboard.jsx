@@ -3,8 +3,8 @@ import api from "@/lib/api";
 import { PageHeader, StatTile, inr } from "@/components/Shared";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { AlertTriangle, Sparkles, TrendingUp, Fuel, Wrench, Truck, ShieldAlert } from "lucide-react";
-import { Line, LineChart, Area, AreaChart, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
+import { AlertTriangle, Sparkles, TrendingUp, ShieldAlert } from "lucide-react";
+import { Line, Area, AreaChart, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
 
@@ -67,7 +67,7 @@ export default function Dashboard() {
         <div className="lg:col-span-2 border border-border bg-card rounded-md p-6">
           <div className="flex items-center gap-2 text-[11px] font-mono-tab uppercase tracking-widest text-muted-foreground"><AlertTriangle className="w-3 h-3 text-destructive"/> Attention required</div>
           <div className="grid sm:grid-cols-3 gap-3 mt-4">
-            {[['Critical',health.summary?.critical||0,'text-destructive'],['Important',health.summary?.important||0,'text-yellow-600'],['Warnings',health.summary?.warnings||0,'text-primary']].map(([l,v,c])=><div key={l} className="border border-border rounded-md p-3"><div className={`text-2xl font-bold ${c}`}>{v}</div><div className="text-xs text-muted-foreground mt-1">{l}</div></div>)}
+            {[['Critical',health.summary?.critical||0,'text-destructive'],['Important',health.summary?.important||0,'text-yellow-600'],['Warnings',health.summary?.warning??health.summary?.warnings??0,'text-primary']].map(([l,v,c])=><div key={l} className="border border-border rounded-md p-3"><div className={`text-2xl font-bold ${c}`}>{v}</div><div className="text-xs text-muted-foreground mt-1">{l}</div></div>)}
           </div>
           <div className="mt-4 space-y-2">{(health.issues||[]).slice(0,4).map((x,i)=><div key={i} className="text-xs border-l-2 border-primary/50 pl-3 py-1"><span className="font-medium">{x.title}</span>{x.details?` — ${x.details}`:''}</div>)}</div>
         </div>
@@ -132,7 +132,7 @@ export default function Dashboard() {
             <div className="mt-3 grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {s.low_fastag_trucks.map(t => (
                 <div key={t.truck_id} className="flex items-center justify-between border border-border rounded-sm p-2" data-testid={`low-fastag-${t.truck_id}`}>
-                  <span className="font-mono-tab text-sm">{t.truck_id.slice(0, 8)}</span>
+                  <span className="font-mono-tab text-sm">{t.reg_number || t.truck_id.slice(0, 8)}</span>
                   <Badge variant="outline" className="border-destructive/30 text-destructive">{inr(t.balance)}</Badge>
                 </div>
               ))}

@@ -35,7 +35,7 @@ function EntryModal({ type, month, onClose, onSaved }) {
     setError("");
     try {
       const payload = {
-        source: isIncome ? "manual" : undefined,
+        source: isIncome ? category : undefined,
         category,
         amount: Number(amount),
         date,
@@ -161,8 +161,8 @@ export default function Accounting() {
     </TableRow>
   );
 
-  const incomeEntries = data.income.other_income_entries || [];
-  const expenseEntries = data.expense.other_expense_entries || [];
+  const incomeEntries = data.income?.other_income_entries || data.other_income_entries || [];
+  const expenseEntries = data.expense?.other_expense_entries || data.other_expense_entries || [];
 
   return (
     <div>
@@ -211,7 +211,7 @@ export default function Accounting() {
               {incomeEntries.map((entry) => (
                 <Row
                   key={entry.id}
-                  k={`↳ ${entry.category}`}
+                  k={`↳ ${entry.category || entry.source || "Other"}`}
                   v={entry.amount}
                   note={entry.notes}
                 />
@@ -235,7 +235,7 @@ export default function Accounting() {
               {expenseEntries.map((entry) => (
                 <Row
                   key={entry.id}
-                  k={`↳ ${entry.category}`}
+                  k={`↳ ${entry.category || entry.source || "Other"}`}
                   v={entry.amount}
                   note={entry.notes}
                 />
