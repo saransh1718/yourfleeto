@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = (process.env.REACT_APP_BACKEND_URL || "").replace(/\/+$/, "");
 export const API = `${BACKEND_URL}/api`;
 
 const api = axios.create({ baseURL: API });
@@ -16,7 +16,14 @@ api.interceptors.response.use(
   (err) => {
     if (err?.response?.status === 401) {
       localStorage.removeItem("yfa_token");
-      if (!window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/track") && window.location.pathname !== "/") {
+      const p = window.location.pathname;
+      if (
+        !p.startsWith("/login") &&
+        !p.startsWith("/signup") &&
+        !p.startsWith("/track") &&
+        !p.startsWith("/share") &&
+        p !== "/"
+      ) {
         window.location.href = "/login";
       }
     }
