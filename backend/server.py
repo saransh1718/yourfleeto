@@ -10,6 +10,7 @@ import re
 from calendar import monthrange
 import json
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, File, UploadFile, Response, Request
 from starlette.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
@@ -32,7 +33,7 @@ from models import (
     Contract, ContractPayment, FastagEntry, ComplianceDoc,
     Customer, Invoice, InvoiceItem, OtherIncome, OtherExpense,
 )
-from auth import hash_password, verify_password, create_token, get_current_user
+from auth import hash_password, verify_password, create_token, get_current_user, require_roles
 from ai_service import claude_summary, gemini_flash
 from fleet_ai import (
     build_fleet_context, extract_registration, wants_pdf, looks_like_document_pack,
@@ -52,7 +53,19 @@ from truck_pnl import build_truck_pnl
 from phase2_remaining import router as phase2_router
 from phase3_platform import router as phase3_router, driver_router as phase3_driver_router, public_router as phase3_public_router, write_audit
 
-app = FastAPI(title="YourFleetAI v2 API")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await pgdb.init_db()
+    start_scheduler()
+    await _seed_demo_if_missing()
+    try:
+        yield
+    finally:
+        stop_scheduler()
+        await pgdb.close_db()
+
+
+app = FastAPI(title="YourFleetAI v2 API", lifespan=lifespan)
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
@@ -304,6 +317,10 @@ async def team_list(u: dict = Depends(get_current_user)):
 async def team_invite(body: InviteIn, u: dict = Depends(get_current_user)):
     if u["role"] not in ("owner", "manager"):
         raise HTTPException(403, "Forbidden")
+    if u.get("is_demo"):
+        raise HTTPException(403, "Demo workspace cannot invite new users")
+    if body.role == "owner" and u["role"] != "owner":
+        raise HTTPException(403, "Only owners can invite another owner")
     if await pgdb.find_one("users", {"email": body.email.lower()}):
         raise HTTPException(400, "Email already exists")
     new_user = User(
@@ -323,6 +340,56 @@ async def team_invite(body: InviteIn, u: dict = Depends(get_current_user)):
 # GENERIC CRUD builder
 # ============================================================
 BRANCH_SCOPED_TABLES = {"trucks", "drivers", "trips", "customers", "invoices"}
+READ_ROLES_STANDARD = ("manager", "accountant", "dispatcher", "viewer")
+WRITE_ROLES_BY_TABLE = {
+    "trucks": ("manager", "accountant", "dispatcher"),
+    "drivers": ("manager", "accountant", "dispatcher"),
+    "customers": ("manager", "accountant", "dispatcher"),
+    "fastag": ("manager", "accountant", "dispatcher"),
+    "maintenance": ("manager", "accountant", "dispatcher"),
+    "compliance": ("manager", "accountant", "dispatcher"),
+    "staff": ("manager", "accountant"),
+    "contracts": ("manager", "accountant"),
+    "contract_payments": ("manager", "accountant"),
+    "other_income": ("manager", "accountant"),
+    "other_expense": ("manager", "accountant"),
+}
+FK_TABLE_MAP = {
+    "truck_id": "trucks",
+    "assigned_truck_id": "trucks",
+    "driver_id": "drivers",
+    "customer_id": "customers",
+    "contract_id": "contracts",
+    "trip_id": "trips",
+    "branch_id": "branches",
+}
+
+async def _verify_fks(payload: Dict[str, Any], company_id: str):
+    for fk_key, target_table in FK_TABLE_MAP.items():
+        fk_val = payload.get(fk_key)
+        if fk_val:
+            exists = await pgdb.find_one(target_table, {"id": fk_val, "company_id": company_id})
+            if not exists:
+                raise HTTPException(400, f"Invalid reference for {fk_key}")
+
+async def _next_seq_number(table: str, col: str, prefix: str, company_id: str, check_global: bool = False) -> str:
+    year = datetime.now(timezone.utc).year
+    pattern = f"{prefix}-{year}-"
+    rows = await pgdb.raw_fetch(
+        f"SELECT {col} FROM {table} WHERE company_id = $1 AND {col} LIKE $2",
+        company_id, f"{pattern}%",
+    )
+    max_num = 0
+    for r in rows:
+        val = str(r.get(col) or "")
+        tail = val[len(pattern):].split("-")[0]
+        if tail.isdigit():
+            max_num = max(max_num, int(tail))
+    candidate = f"{pattern}{max_num + 1:05d}"
+    if check_global:
+        while await pgdb.find_one(table, {col: candidate}):
+            candidate = f"{pattern}{max_num + 1:05d}-{secrets.token_hex(2).upper()}"
+    return candidate
 
 def _branch_where(table: str, u: dict) -> dict:
     where = {"company_id": u["company_id"]}
@@ -333,9 +400,11 @@ def _branch_where(table: str, u: dict) -> dict:
 
 def make_crud(name: str, table: str, Model):
     r = APIRouter(prefix=f"/{name}", tags=[name])
+    write_roles = WRITE_ROLES_BY_TABLE.get(table, ("manager", "accountant"))
 
     @r.get("")
     async def list_all(u: dict = Depends(get_current_user), q: Optional[str] = None, limit: int = 500):
+        require_roles(u, *READ_ROLES_STANDARD)
         docs = await pgdb.find_all(table, _branch_where(table, u), limit=limit)
         if q:
             ql = q.lower()
@@ -344,12 +413,14 @@ def make_crud(name: str, table: str, Model):
 
     @r.post("")
     async def create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+        require_roles(u, *write_roles)
         payload = _clean_empty_strings(payload)
         payload["company_id"] = u["company_id"]
         if table in BRANCH_SCOPED_TABLES and u.get("branch_id") and u.get("role") not in ("owner", "manager"):
             payload["branch_id"] = u["branch_id"]
         if table == "other_income" and not payload.get("source") and payload.get("category"):
             payload["source"] = payload["category"]
+        await _verify_fks(payload, u["company_id"])
         obj = Model(**payload)
         inserted = await pgdb.insert(table, obj.model_dump())
         await write_audit(u, f"{name}.create", name, inserted.get("id"))
@@ -357,6 +428,7 @@ def make_crud(name: str, table: str, Model):
 
     @r.get("/{item_id}")
     async def get_one(item_id: str, u: dict = Depends(get_current_user)):
+        require_roles(u, *READ_ROLES_STANDARD)
         doc = await pgdb.find_one(table, {**_branch_where(table, u), "id": item_id})
         if not doc:
             raise HTTPException(404, "Not found")
@@ -364,12 +436,14 @@ def make_crud(name: str, table: str, Model):
 
     @r.put("/{item_id}")
     async def update(item_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+        require_roles(u, *write_roles)
         payload = _clean_empty_strings(payload)
         if table == "other_income" and not payload.get("source") and payload.get("category"):
             payload["source"] = payload["category"]
         payload = pgdb.filter_model_fields(Model, payload)
         payload.pop("id", None)
         payload.pop("company_id", None)
+        await _verify_fks(payload, u["company_id"])
         payload["updated_at"] = datetime.now(timezone.utc).isoformat()
         row = await pgdb.update(table, {**_branch_where(table, u), "id": item_id}, payload)
         if not row:
@@ -379,6 +453,7 @@ def make_crud(name: str, table: str, Model):
 
     @r.delete("/{item_id}")
     async def delete(item_id: str, u: dict = Depends(get_current_user)):
+        require_roles(u, *write_roles)
         await pgdb.delete(table, {**_branch_where(table, u), "id": item_id})
         await write_audit(u, f"{name}.delete", name, item_id)
         return {"ok": True}
@@ -406,6 +481,7 @@ async def compliance_upload(
     u: dict = Depends(get_current_user),
 ):
     """Upload the actual compliance PDF/image into the private Supabase bucket."""
+    require_roles(u, "manager", "accountant", "dispatcher")
     doc = await pgdb.find_one("compliance", {"id": item_id, "company_id": u["company_id"]})
     if not doc:
         raise HTTPException(404, "Compliance document not found")
@@ -494,6 +570,7 @@ async def compliance_file(item_id: str, u: dict = Depends(get_current_user)):
 @api.delete("/compliance/{item_id}/file")
 async def compliance_file_delete(item_id: str, u: dict = Depends(get_current_user)):
     """Delete only the uploaded file, keeping the compliance metadata record."""
+    require_roles(u, "manager", "accountant", "dispatcher")
     doc = await pgdb.find_one("compliance", {"id": item_id, "company_id": u["company_id"]})
     if not doc:
         raise HTTPException(404, "Compliance document not found")
@@ -547,15 +624,16 @@ async def trips_list(u: dict = Depends(get_current_user)):
 
 @api.post("/trips")
 async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
     if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
         payload["branch_id"] = u["branch_id"]
+    await _verify_fks(payload, u["company_id"])
     if not payload.get("start_date"):
         payload["start_date"] = payload.get("scheduled_start_date") or datetime.now(timezone.utc).date().isoformat()
     if not payload.get("lr_number"):
-        c = await pgdb.count("trips", {"company_id": u["company_id"]})
-        payload["lr_number"] = f"LR-{datetime.now().year}-{c + 1:05d}"
+        payload["lr_number"] = await _next_seq_number("trips", "lr_number", "LR", u["company_id"], check_global=True)
     freight = float(payload.get("freight_amount") or 0)
     advance = float(payload.get("advance") or 0)
     payload["freight_amount"] = freight
@@ -569,9 +647,11 @@ async def trips_create(payload: Dict[str, Any], u: dict = Depends(get_current_us
 
 @api.put("/trips/{trip_id}")
 async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     payload = _clean_empty_strings(payload)
     payload = pgdb.filter_model_fields(Trip, payload)
     payload.pop("id", None); payload.pop("company_id", None)
+    await _verify_fks(payload, u["company_id"])
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     if "freight_amount" in payload or "advance" in payload:
         current = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
@@ -592,6 +672,10 @@ async def trips_update(trip_id: str, payload: Dict[str, Any], u: dict = Depends(
 
 @api.delete("/trips/{trip_id}")
 async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
+    trip = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
+    if not trip:
+        raise HTTPException(404, "Not found")
     cid = u["company_id"]
     await pgdb.delete("trip_payments", {"company_id": cid, "trip_id": trip_id})
     await pgdb.delete("trip_expenses", {"company_id": cid, "trip_id": trip_id})
@@ -606,6 +690,7 @@ async def trips_delete(trip_id: str, u: dict = Depends(get_current_user)):
 
 @api.post("/trips/{trip_id}/start")
 async def trips_start(trip_id: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     trip = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
     if not trip:
         raise HTTPException(404, "Trip not found")
@@ -623,6 +708,7 @@ async def trips_start(trip_id: str, u: dict = Depends(get_current_user)):
 
 @api.post("/trips/{trip_id}/complete")
 async def trips_complete(trip_id: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     trip = await pgdb.find_one("trips", {**_branch_where("trips", u), "id": trip_id})
     if not trip:
         raise HTTPException(404, "Trip not found")
@@ -701,6 +787,7 @@ async def trips_summary(trip_id: str, u: dict = Depends(get_current_user)):
 
 @api.post("/trips/{trip_id}/payments")
 async def trip_payment_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     cid = u["company_id"]
     trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": cid})
     if not trip:
@@ -724,6 +811,7 @@ async def trip_payment_create(trip_id: str, payload: Dict[str, Any], u: dict = D
 
 @api.post("/trips/{trip_id}/expenses")
 async def trip_expense_create(trip_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     cid = u["company_id"]
     trip = await pgdb.find_one("trips", {"id": trip_id, "company_id": cid})
     if not trip:
@@ -768,6 +856,7 @@ async def trip_expense_create(trip_id: str, payload: Dict[str, Any], u: dict = D
 
 @api.delete("/trips/{trip_id}/{item_type}/{item_id}")
 async def trip_linked_delete(trip_id: str, item_type: str, item_id: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     cid = u["company_id"]
     if item_type == "payments":
         await pgdb.delete("trip_payments", {"id": item_id, "trip_id": trip_id, "company_id": cid})
@@ -839,6 +928,7 @@ async def driver_settlements_list(month: Optional[str] = None, u: dict = Depends
 
 @api.post("/driver-settlements/generate")
 async def driver_settlements_generate(month: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     if not re.fullmatch(r"20\d{2}-\d{2}", month or ""):
         raise HTTPException(400, "month must be YYYY-MM")
     cid = u["company_id"]
@@ -892,6 +982,7 @@ async def driver_settlement_get(settlement_id: str, u: dict = Depends(get_curren
 
 @api.put("/driver-settlements/{settlement_id}")
 async def driver_settlement_update(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     cid = u["company_id"]
     existing = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
     if not existing:
@@ -931,6 +1022,7 @@ async def driver_settlement_update(settlement_id: str, payload: Dict[str, Any], 
 
 @api.post("/driver-settlements/{settlement_id}/payments")
 async def driver_settlement_payment_create(settlement_id: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     cid = u["company_id"]
     s = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
     if not s:
@@ -962,6 +1054,7 @@ async def driver_settlement_payment_create(settlement_id: str, payload: Dict[str
 
 @api.delete("/driver-settlements/{settlement_id}/payments/{payment_id}")
 async def driver_settlement_payment_delete(settlement_id: str, payment_id: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     cid = u["company_id"]
     await pgdb.delete("driver_settlement_payments", {"id": payment_id, "settlement_id": settlement_id, "company_id": cid})
     s = await pgdb.find_one("driver_settlements", {"id": settlement_id, "company_id": cid})
@@ -989,8 +1082,10 @@ async def fuel_list(u: dict = Depends(get_current_user)):
 
 @api.post("/fuel")
 async def fuel_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
+    await _verify_fks(payload, u["company_id"])
     # Find prior fuel entry for this truck
     prior_rows = await pgdb.raw_fetch(
         "SELECT * FROM fuel WHERE company_id = $1 AND truck_id = $2 ORDER BY date DESC, created_at DESC LIMIT 1",
@@ -1012,9 +1107,11 @@ async def fuel_create(payload: Dict[str, Any], u: dict = Depends(get_current_use
 
 @api.put("/fuel/{fid}")
 async def fuel_update(fid: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     payload = _clean_empty_strings(payload)
     payload = pgdb.filter_model_fields(FuelEntry, payload)
     payload.pop("id", None); payload.pop("company_id", None)
+    await _verify_fks(payload, u["company_id"])
     existing = await pgdb.find_one("fuel", {"id": fid, "company_id": u["company_id"]})
     if not existing:
         raise HTTPException(404, "Not found")
@@ -1043,6 +1140,7 @@ async def fuel_update(fid: str, payload: Dict[str, Any], u: dict = Depends(get_c
 
 @api.delete("/fuel/{fid}")
 async def fuel_delete(fid: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant", "dispatcher")
     await pgdb.delete("fuel", {"id": fid, "company_id": u["company_id"]})
     await write_audit(u, "fuel.delete", "fuel", fid)
     return {"ok": True}
@@ -1058,13 +1156,14 @@ async def inv_list(u: dict = Depends(get_current_user)):
 
 @api.post("/invoices")
 async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     payload = _clean_empty_strings(payload)
     payload["company_id"] = u["company_id"]
     if u.get("branch_id") and u.get("role") not in ("owner", "manager"):
         payload["branch_id"] = u["branch_id"]
+    await _verify_fks(payload, u["company_id"])
     if not payload.get("invoice_number"):
-        c = await pgdb.count("invoices", {"company_id": u["company_id"]})
-        payload["invoice_number"] = f"INV-{datetime.now().year}-{c + 1:05d}"
+        payload["invoice_number"] = await _next_seq_number("invoices", "invoice_number", "INV", u["company_id"])
     items = payload.get("items", []) or []
     subtotal = sum(float(i.get("amount", 0)) for i in items)
     gst_rate = float(payload.get("gst_rate", 5))
@@ -1088,9 +1187,30 @@ async def inv_create(payload: Dict[str, Any], u: dict = Depends(get_current_user
 
 @api.put("/invoices/{iid}")
 async def inv_update(iid: str, payload: Dict[str, Any], u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     payload = _clean_empty_strings(payload)
+    interstate = payload.get("interstate")
     payload = pgdb.filter_model_fields(Invoice, payload)
     payload.pop("id", None); payload.pop("company_id", None)
+    await _verify_fks(payload, u["company_id"])
+    if "items" in payload or "gst_rate" in payload or interstate is not None:
+        current = await pgdb.find_one("invoices", {**_branch_where("invoices", u), "id": iid})
+        if not current:
+            raise HTTPException(404, "Not found")
+        items = payload.get("items", current.get("items")) or []
+        subtotal = round(sum(float(i.get("amount", 0)) for i in items), 2)
+        gst_rate = float(payload.get("gst_rate", current.get("gst_rate", 5)) or 0)
+        is_interstate = bool(interstate) if interstate is not None else float(current.get("igst") or 0) > 0
+        payload["subtotal"] = subtotal
+        if is_interstate:
+            payload["igst"] = round(subtotal * gst_rate / 100, 2)
+            payload["cgst"] = 0
+            payload["sgst"] = 0
+        else:
+            payload["cgst"] = round(subtotal * gst_rate / 200, 2)
+            payload["sgst"] = round(subtotal * gst_rate / 200, 2)
+            payload["igst"] = 0
+        payload["total"] = round(payload["subtotal"] + payload["cgst"] + payload["sgst"] + payload["igst"], 2)
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     row = await pgdb.update("invoices", {**_branch_where("invoices", u), "id": iid}, payload)
     if not row:
@@ -1101,6 +1221,7 @@ async def inv_update(iid: str, payload: Dict[str, Any], u: dict = Depends(get_cu
 
 @api.delete("/invoices/{iid}")
 async def inv_delete(iid: str, u: dict = Depends(get_current_user)):
+    require_roles(u, "manager", "accountant")
     await pgdb.delete("invoices", {**_branch_where("invoices", u), "id": iid})
     await write_audit(u, "invoices.delete", "invoice", iid)
     return {"ok": True}
@@ -1162,22 +1283,28 @@ async def dashboard(u: dict = Depends(get_current_user)):
         cid, f"{month_key}%",
     )
 
-    expiring = await pgdb.raw_fetch(
-        "SELECT * FROM compliance WHERE company_id = $1 AND expiry_date BETWEEN $2 AND $3 ORDER BY expiry_date ASC LIMIT 10",
-        cid, today, soon,
-    )
-    expired = await pgdb.raw_fetch(
-        "SELECT * FROM compliance WHERE company_id = $1 AND expiry_date < $2 ORDER BY expiry_date DESC LIMIT 10",
-        cid, today,
-    )
+    trucks_all = await pgdb.find_all("trucks", {"company_id": cid}, limit=1000)
+    truck_reg_map = {t["id"]: t.get("reg_number") for t in trucks_all}
+
+    expiring = [
+        {**d, "truck_reg": truck_reg_map.get(d.get("truck_id"))}
+        for d in await pgdb.raw_fetch(
+            "SELECT * FROM compliance WHERE company_id = $1 AND expiry_date BETWEEN $2 AND $3 ORDER BY expiry_date ASC LIMIT 10",
+            cid, today, soon,
+        )
+    ]
+    expired = [
+        {**d, "truck_reg": truck_reg_map.get(d.get("truck_id"))}
+        for d in await pgdb.raw_fetch(
+            "SELECT * FROM compliance WHERE company_id = $1 AND expiry_date < $2 ORDER BY expiry_date DESC LIMIT 10",
+            cid, today,
+        )
+    ]
 
     receivables = await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(total - COALESCE(amount_paid,0)),0) FROM invoices WHERE company_id = $1 AND status <> 'paid'",
         cid,
     )
-
-    trucks_all = await pgdb.find_all("trucks", {"company_id": cid}, limit=1000)
-    truck_reg_map = {t["id"]: t.get("reg_number") for t in trucks_all}
 
     fastag_rows = await pgdb.raw_fetch(
         """
@@ -1281,7 +1408,7 @@ async def accounting_month(month: str, u: dict = Depends(get_current_user)):
     staff_sal = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(salary),0) FROM staff WHERE company_id = $1 AND status = 'active'", cid) or 0)
     contract_inv = float(await pgdb.raw_fetchval(
-        "SELECT COALESCE(SUM(investment),0) FROM contracts WHERE company_id = $1", cid) or 0)
+        "SELECT COALESCE(SUM(investment),0) FROM contracts WHERE company_id = $1 AND start_date LIKE $2", cid, like) or 0)
     other_exp_total = float(await pgdb.raw_fetchval(
         "SELECT COALESCE(SUM(amount),0) FROM other_expense WHERE company_id = $1 AND month = $2", cid, month) or 0)
 
@@ -1788,7 +1915,7 @@ async def public_track(lr_number: str):
         "goods": trip.get("goods"),
         "weight_tons": trip.get("weight_tons"),
         "truck_reg": truck.get("reg_number") if truck else None,
-        "driver": {"name": driver.get("name"), "phone": driver.get("phone")} if driver else None,
+        "driver": {"name": driver.get("name")} if driver else None,
         "carrier": company.get("name") if company else None,
     }
 
@@ -1801,13 +1928,18 @@ async def root():
     return {"message": "Hello World"}
 
 
+@api.get("/health")
+async def health():
+    db_ok = await pgdb.ping()
+    if not db_ok:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"ok": True, "database": True}
+
+
 # ============================================================
-# STARTUP: init DB + seed demo data
+# STARTUP: seed demo data (called from lifespan)
 # ============================================================
-@app.on_event("startup")
-async def startup():
-    await pgdb.init_db()
-    start_scheduler()
+async def _seed_demo_if_missing():
     if await pgdb.find_one("users", {"email": "demo@yourfleetai.com"}):
         return
     now = datetime.now(timezone.utc)
@@ -1900,22 +2032,27 @@ async def startup():
     log.info("Seeded demo company + user demo@yourfleetai.com / Demo@123 (Postgres)")
 
 
-@app.on_event("shutdown")
-async def shutdown():
-    stop_scheduler()
-    await pgdb.close_db()
-
-
 # --- Router + CORS ---
 api.include_router(phase2_router)
 api.include_router(phase3_router)
 api.include_router(phase3_driver_router)
 api.include_router(phase3_public_router)
 app.include_router(api)
+raw_origins = os.environ.get("CORS_ORIGINS", "").strip()
+if not raw_origins:
+    cors_origins = [FRONTEND_URL, "http://localhost:3000"]
+    cors_credentials = True
+elif raw_origins == "*":
+    cors_origins = ["*"]
+    cors_credentials = False
+else:
+    cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    cors_credentials = True
+
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
+    allow_credentials=cors_credentials,
+    allow_origins=cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )

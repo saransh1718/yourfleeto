@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import api from "@/lib/api";
+import api, { getApiErrorMessage } from "@/lib/api";
 import { Truck, MapPin, ArrowRight, Package, AlertCircle, Search, Calendar, User, CheckCircle2, Clock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ export default function PublicTracking() {
   const navigate = useNavigate();
   const [d, setD] = useState(null);
   const [err, setErr] = useState(null);
+  const [isServerError, setIsServerError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -19,20 +20,29 @@ export default function PublicTracking() {
     if (!lrNumber) {
       setLoading(false);
       setErr(null);
+      setIsServerError(false);
       setD(null);
       return;
     }
     setLoading(true);
     setErr(null);
+    setIsServerError(false);
     api
       .get(`/public/track/${encodeURIComponent(lrNumber.trim())}`)
       .then((r) => {
         setD(r.data);
         setErr(null);
+        setIsServerError(false);
       })
-      .catch(() => {
+      .catch((error) => {
         setD(null);
-        setErr("Shipment not found");
+        if (error?.response?.status === 404) {
+          setIsServerError(false);
+          setErr("Shipment not found");
+        } else {
+          setIsServerError(true);
+          setErr(getApiErrorMessage(error, "Unable to check tracking right now."));
+        }
       })
       .finally(() => {
         setLoading(false);
@@ -112,21 +122,35 @@ export default function PublicTracking() {
               <AlertCircle className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="font-display font-bold text-xl text-foreground">Shipment Not Found</h2>
+              <h2 className="font-display font-bold text-xl text-foreground">
+                {isServerError ? "Tracking Temporarily Unavailable" : "Shipment Not Found"}
+              </h2>
               <p className="text-sm text-muted-foreground mt-1.5 max-w-md mx-auto">
-                No active consignment matched LR Number{" "}
-                <span className="font-mono-tab text-foreground font-semibold">"{lr}"</span>.
+                {isServerError ? (
+                  err
+                ) : (
+                  <>
+                    No active consignment matched LR Number{" "}
+                    <span className="font-mono-tab text-foreground font-semibold">"{lr}"</span>.
+                  </>
+                )}
               </p>
             </div>
 
-            <div className="bg-card border border-border rounded-lg p-4 text-xs text-muted-foreground text-left max-w-md mx-auto space-y-1">
-              <p className="font-semibold text-foreground">Troubleshooting tips:</p>
-              <ul className="list-disc list-inside space-y-0.5">
-                <li>Check for typos or extra spaces in the LR number.</li>
-                <li>Verify the standard format: <span className="font-mono-tab text-primary">LR-YYYY-XXXXX</span>.</li>
-                <li>Confirm with your transport carrier that the trip has been dispatched.</li>
-              </ul>
-            </div>
+            {isServerError ? (
+              <div>
+                <Button onClick={() => fetchTracking(lr)}>Retry</Button>
+              </div>
+            ) : (
+              <div className="bg-card border border-border rounded-lg p-4 text-xs text-muted-foreground text-left max-w-md mx-auto space-y-1">
+                <p className="font-semibold text-foreground">Troubleshooting tips:</p>
+                <ul className="list-disc list-inside space-y-0.5">
+                  <li>Check for typos or extra spaces in the LR number.</li>
+                  <li>Verify the standard format: <span className="font-mono-tab text-primary">LR-YYYY-XXXXX</span>.</li>
+                  <li>Confirm with your transport carrier that the trip has been dispatched.</li>
+                </ul>
+              </div>
+            )}
 
             <form onSubmit={handleSearch} className="flex gap-2 max-w-md mx-auto">
               <Input

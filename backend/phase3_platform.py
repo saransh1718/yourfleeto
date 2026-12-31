@@ -15,6 +15,7 @@ from email.message import EmailMessage
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, EmailStr
 
@@ -66,7 +67,6 @@ class CompanyPatch(BaseModel):
     gstin: Optional[str] = None
     address: Optional[str] = None
     phone: Optional[str] = None
-    plan: Optional[str] = None
 
 
 class BranchIn(BaseModel):
@@ -116,10 +116,11 @@ async def get_company(u: dict = Depends(get_current_user)):
 @router.put("/company")
 async def update_company(body: CompanyPatch, u: dict = Depends(get_current_user)):
     _require(u, ["owner"])
+    if u.get("is_demo"):
+        raise HTTPException(403, "Demo workspace profile cannot be modified")
     data = {k: v for k, v in body.model_dump().items() if v is not None}
     if data:
-        data["updated_at"] = now_iso() if "updated_at" in (await pgdb.find_one("companies", {"id": u["company_id"]}) or {}) else None
-        data.pop("updated_at", None)  # companies table has no updated_at in legacy schema
+        data["updated_at"] = now_iso()
     row = await pgdb.update("companies", {"id": u["company_id"]}, data)
     await write_audit(u, "company.update", "company", u["company_id"], {"fields": list(data.keys())})
     return row
@@ -132,6 +133,7 @@ async def permissions(u: dict = Depends(get_current_user)):
 
 @router.get("/branches")
 async def branches(u: dict = Depends(get_current_user)):
+    _require(u, ["manager", "accountant", "dispatcher", "viewer"])
     return await pgdb.find_all("branches", {"company_id": u["company_id"]}, order_by="name ASC")
 
 
@@ -169,6 +171,7 @@ async def audit(limit: int = 200, u: dict = Depends(get_current_user)):
 @router.get("/gst/summary")
 async def gst_summary(start_date: str, end_date: str, u: dict = Depends(get_current_user)):
     """GST working summary from actual invoices. This is a reporting aid, not a government filing."""
+    _require(u, ["manager", "accountant", "viewer"])
     rows = await pgdb.raw_fetch(
         """SELECT invoice_number, issue_date, customer_id, subtotal, cgst, sgst, igst, total, status
            FROM invoices WHERE company_id=$1 AND issue_date >= $2 AND issue_date <= $3 ORDER BY issue_date""",
@@ -189,6 +192,7 @@ async def gst_summary(start_date: str, end_date: str, u: dict = Depends(get_curr
 
 @router.get("/export/{resource}")
 async def export_csv(resource: str, u: dict = Depends(get_current_user)):
+    _require(u, ["manager", "accountant", "dispatcher"])
     allowed = {
         "trips": ("trips", ["id", "start_date", "from_location", "to_location", "truck_id", "driver_id", "customer_id", "freight_amount", "status", "lr_number"]),
         "invoices": ("invoices", ["id", "invoice_number", "issue_date", "due_date", "customer_id", "subtotal", "cgst", "sgst", "igst", "total", "amount_paid", "status"]),
@@ -224,6 +228,8 @@ async def link_driver(user_id: str, body: DriverLinkIn, u: dict = Depends(get_cu
         if not driver:
             raise HTTPException(404, "Driver not found")
     row = await pgdb.update("users", {"id": user_id, "company_id": u["company_id"]}, {"driver_id": body.driver_id})
+    if row:
+        row.pop("password_hash", None)
     await write_audit(u, "driver.link", "user", user_id, {"driver_id": body.driver_id})
     return {"ok": True, "user": row}
 
@@ -254,6 +260,8 @@ async def link_driver_compat(body: Dict[str, str], u: dict = Depends(get_current
         {"id": user_id, "company_id": u["company_id"]},
         {"driver_id": driver_id or None},
     )
+    if row:
+        row.pop("password_hash", None)
     await write_audit(u, "driver.link", "user", user_id, {"driver_id": driver_id or None})
     return {"ok": True, "user": row}
 
@@ -288,19 +296,36 @@ async def subscription(u: dict = Depends(get_current_user)):
 
 @router.get("/health")
 async def platform_health(u: dict = Depends(get_current_user)):
+    db_ok = await pgdb.ping()
     checks = {
-        "database": True,
+        "database": db_ok,
         "jwt_secret_configured": bool(os.environ.get("JWT_SECRET")),
+        "llm_key_configured": bool(os.environ.get("EMERGENT_LLM_KEY")),
         "supabase_storage_configured": bool(os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_ROLE_KEY")),
         "smtp_configured": bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASSWORD")),
         "google_login_configured": bool(os.environ.get("GOOGLE_CLIENT_ID") and os.environ.get("GOOGLE_CLIENT_SECRET")),
     }
-    return {"checks": checks, "timestamp": now_iso(), "ok": all(v for k, v in checks.items() if k != "smtp_configured")}
+    required_keys = ("database", "jwt_secret_configured", "supabase_storage_configured", "google_login_configured")
+    return {"checks": checks, "timestamp": now_iso(), "ok": all(checks[k] for k in required_keys)}
+
+
+def _send_smtp_sync(host: str, port: int, user: str, password: str, sender: str, recipient: str, subject: str, message: str):
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.set_content(message)
+    with smtplib.SMTP_SSL(host, port, timeout=20) as smtp:
+        smtp.login(user, password)
+        smtp.send_message(msg)
 
 
 @router.post("/communications/email")
 async def send_email(body: Dict[str, str], u: dict = Depends(get_current_user)):
     """Send a real email only when SMTP is explicitly configured."""
+    _require(u, ["manager", "accountant", "dispatcher"])
+    if u.get("is_demo"):
+        raise HTTPException(403, "Demo workspace cannot send outbound emails")
     recipient = (body.get("recipient") or "").strip()
     subject = (body.get("subject") or "YourFleetO").strip()
     message = body.get("message") or ""
@@ -315,9 +340,7 @@ async def send_email(body: Dict[str, str], u: dict = Depends(get_current_user)):
         raise HTTPException(503, "SMTP is not configured")
     log_id = secrets.token_hex(16)
     try:
-        msg = EmailMessage(); msg["From"] = sender; msg["To"] = recipient; msg["Subject"] = subject; msg.set_content(message)
-        with smtplib.SMTP_SSL(host, port, timeout=20) as smtp:
-            smtp.login(user, password); smtp.send_message(msg)
+        await asyncio.to_thread(_send_smtp_sync, host, port, user, password, sender, recipient, subject, message)
         await pgdb.insert("communication_logs", {"id": log_id, "company_id": u["company_id"], "channel": "email", "recipient": recipient, "subject": subject, "status": "sent", "created_by": u["user_id"], "created_at": now_iso()})
         await write_audit(u, "communication.email", "communication", log_id, {"recipient": recipient, "subject": subject})
         return {"ok": True, "status": "sent", "id": log_id}

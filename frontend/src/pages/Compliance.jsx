@@ -337,10 +337,10 @@ export default function Compliance() {
         ]}
         columns={[
           { key: "doc_type", label: "Type", render: (v) => <span className="uppercase text-[10px] font-mono-tab tracking-widest text-primary">{v}</span> },
-          { key: "truck_id", label: "Truck", render: (v) => trucks.find(t => t.id === v)?.reg_number || (drivers.find(d => d.id === v)?.name) || "—" },
+          { key: "truck_id", label: "Truck / Driver", render: (v, row) => trucks.find(t => t.id === v)?.reg_number || drivers.find(d => d.id === row.driver_id)?.name || "—" },
           { key: "number", label: "Number" },
           { key: "expiry_date", label: "Expires" },
-          { key: "expiry_date", label: "Status", render: urgency },
+          { key: "status", label: "Status", render: (_, row) => urgency(row.expiry_date) },
           { key: "file_url", label: "Document", render: (value, row) => value ? (
             <div className="flex items-center gap-1">
               <Button variant="ghost" size="sm" onClick={() => openDocument(row)} className="h-8 px-2"><Eye className="w-4 h-4 mr-1" />View</Button>

@@ -24,11 +24,18 @@ export default function PlatformCenter() {
   const [team,setTeam]=useState([]); const [drivers,setDrivers]=useState([]); const [linkForm,setLinkForm]=useState({user_id:"",driver_id:""});
   const [email,setEmail]=useState({recipient:"",subject:"",message:""});
   const [share,setShare]=useState({resource_type:"trip",resource_id:"",expires_days:30}); const [shareUrl,setShareUrl]=useState("");
+  const [trips,setTrips]=useState([]); const [invoices,setInvoices]=useState([]); const [customers,setCustomers]=useState([]);
 
   const load = async () => {
     try {
-      const [o, b, h, t, d] = await Promise.all([api.get("/platform/overview"), api.get("/platform/branches"), api.get("/platform/health"), api.get("/team"), api.get("/drivers")]);
+      const [o, b, h, t, d, tr, inv, cust] = await Promise.all([
+        api.get("/platform/overview"), api.get("/platform/branches"), api.get("/platform/health"),
+        api.get("/team"), api.get("/drivers"), api.get("/trips"), api.get("/invoices"), api.get("/customers"),
+      ]);
       setOverview(o.data); setBranches(b.data); setHealth(h.data); setTeam(t.data); setDrivers(d.data);
+      setTrips(Array.isArray(tr.data) ? tr.data : []);
+      setInvoices(Array.isArray(inv.data) ? inv.data : []);
+      setCustomers(Array.isArray(cust.data) ? cust.data : []);
       if (o.data?.role === "owner" || o.data?.role === "manager") setAudit((await api.get("/platform/audit?limit=80")).data);
     } catch (e) { toast.error(e?.response?.data?.detail || "Could not load platform center"); }
   };
@@ -103,7 +110,16 @@ export default function PlatformCenter() {
       </section>
       <section className="border border-border bg-card rounded-md p-5 space-y-3">
         <div className="text-[11px] text-primary uppercase tracking-widest font-mono-tab">Secure customer sharing</div>
-        <div className="grid grid-cols-3 gap-2"><select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={share.resource_type} onChange={e=>setShare({...share,resource_type:e.target.value})}><option value="trip">Trip</option><option value="invoice">Invoice</option><option value="customer">Customer</option></select><Input placeholder="Resource ID" value={share.resource_id} onChange={e=>setShare({...share,resource_id:e.target.value})}/><Button onClick={createShare}>Create link</Button></div>
+        <div className="grid grid-cols-3 gap-2">
+          <select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={share.resource_type} onChange={e=>setShare({...share,resource_type:e.target.value,resource_id:""})}><option value="trip">Trip</option><option value="invoice">Invoice</option><option value="customer">Customer</option></select>
+          <select className="h-10 rounded-md border border-border bg-background px-3 text-sm" value={share.resource_id} onChange={e=>setShare({...share,resource_id:e.target.value})}>
+            <option value="">Select {share.resource_type}</option>
+            {share.resource_type === "trip" && trips.map(x => <option key={x.id} value={x.id}>{x.lr_number || x.id.slice(0,8)} · {x.from_location} → {x.to_location}</option>)}
+            {share.resource_type === "invoice" && invoices.map(x => <option key={x.id} value={x.id}>{x.invoice_number}</option>)}
+            {share.resource_type === "customer" && customers.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+          <Button onClick={createShare} disabled={!share.resource_id}>Create link</Button>
+        </div>
         {shareUrl&&<div className="text-xs break-all border border-border rounded p-2 bg-muted/20">{shareUrl}</div>}
       </section>
     </div>
@@ -120,6 +136,6 @@ export default function PlatformCenter() {
       <div className="grid md:grid-cols-5 gap-2">{Object.entries(health?.checks || {}).map(([k,v])=><div key={k} className="border border-border rounded p-3"><div className="text-[10px] text-muted-foreground break-words">{k}</div><Badge className="mt-2" variant={v ? 'outline':'destructive'}>{v ? 'Configured':'Missing'}</Badge></div>)}</div>
     </section>
 
-    {audit.length > 0 && <section className="border border-border bg-card rounded-md p-5"><div className="text-[11px] text-primary uppercase tracking-widest font-mono-tab mb-3">Audit trail</div><div className="max-h-80 overflow-auto space-y-2">{audit.map(a=><div key={a.id} className="border-b border-border py-2 text-xs flex justify-between gap-3"><span><b>{a.action}</b> · {a.entity_type} {a.entity_id || ''}</span><span className="text-muted-foreground">{new Date(a.created_at).toLocaleString()}</span></div>)}</div></section>}
+    {audit.length > 0 && <section className="border border-border bg-card rounded-md p-5"><div className="text-[11px] text-primary uppercase tracking-widest font-mono-tab mb-3">Audit trail</div><div className="max-h-80 overflow-auto space-y-2">{audit.map(a=><div key={a.id} className="border-b border-border py-2 text-xs flex flex-col sm:flex-row sm:justify-between gap-2 sm:gap-6"><span className="min-w-0 break-all"><b>{a.action}</b> · {a.entity_type}{a.entity_id ? ` · ${a.entity_id}` : ''}</span><span className="text-muted-foreground shrink-0 whitespace-nowrap font-mono-tab">{new Date(a.created_at).toLocaleString()}</span></div>)}</div></section>}
   </div>;
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import api from "@/lib/api";
+import api, { getApiErrorMessage } from "@/lib/api";
 import { PageHeader, StatTile, inr } from "@/components/Shared";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -11,23 +11,41 @@ import { Link } from "react-router-dom";
 export default function Dashboard() {
   const [s, setS] = useState(null);
   const [pnl, setPnl] = useState([]);
+  const [loadError, setLoadError] = useState("");
   const [aiText, setAiText] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [health, setHealth] = useState(null);
 
-  useEffect(() => {
-    api.get("/dashboard/summary").then(r => setS(r.data));
-    api.get("/dashboard/monthly_pnl").then(r => setPnl(r.data));
+  const loadDashboard = () => {
+    setLoadError("");
+    api.get("/dashboard/summary")
+      .then(r => setS(r.data))
+      .catch(e => {
+        const msg = getApiErrorMessage(e, "Failed to load dashboard");
+        setLoadError(msg);
+        toast.error(msg);
+      });
+    api.get("/dashboard/monthly_pnl").then(r => setPnl(Array.isArray(r.data) ? r.data : [])).catch(() => {});
     api.get("/ai/fleet-health").then(r => setHealth(r.data)).catch(() => {});
-  }, []);
+  };
+
+  useEffect(() => { loadDashboard(); }, []);
 
   const genAI = async () => {
     setAiLoading(true);
     try { const { data } = await api.post("/ai/monthly_summary"); setAiText(data.summary); }
-    catch (e) { toast.error("AI summary failed"); }
+    catch (e) { toast.error(getApiErrorMessage(e, "AI summary failed")); }
     setAiLoading(false);
   };
 
+  if (loadError && !s) {
+    return (
+      <div className="border border-destructive/30 bg-destructive/5 rounded-md p-6 text-sm space-y-3">
+        <div className="text-destructive font-medium">{loadError}</div>
+        <Button variant="outline" size="sm" onClick={loadDashboard}>Retry</Button>
+      </div>
+    );
+  }
   if (!s) return <div className="text-sm text-muted-foreground">Loading dashboard…</div>;
 
   return (
@@ -105,13 +123,13 @@ export default function Dashboard() {
               <>
                 {s.expired_docs.map(d => (
                   <div key={d.id} className="border-l-2 border-destructive bg-destructive/10 p-2 text-xs" data-testid={`expired-${d.id}`}>
-                    <div className="font-mono-tab uppercase text-destructive">{d.doc_type} · EXPIRED</div>
+                    <div className="font-mono-tab uppercase text-destructive">{String(d.doc_type || "document").replace(/_/g, " ")}{d.truck_reg ? ` · ${d.truck_reg}` : ""} · EXPIRED</div>
                     <div className="text-muted-foreground">Expiry: {d.expiry_date}</div>
                   </div>
                 ))}
                 {s.expiring_docs.map(d => (
                   <div key={d.id} className="border-l-2 border-yellow-500 bg-yellow-500/10 p-2 text-xs" data-testid={`expiring-${d.id}`}>
-                    <div className="font-mono-tab uppercase text-yellow-600">{d.doc_type}</div>
+                    <div className="font-mono-tab uppercase text-yellow-600">{String(d.doc_type || "document").replace(/_/g, " ")}{d.truck_reg ? ` · ${d.truck_reg}` : ""}</div>
                     <div className="text-muted-foreground">Expires: {d.expiry_date}</div>
                   </div>
                 ))}

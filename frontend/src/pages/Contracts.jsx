@@ -7,8 +7,8 @@ export default function Contracts() {
   const [trucks, setTrucks] = useState([]);
   const [customers, setCustomers] = useState([]);
   useEffect(() => {
-    api.get("/trucks").then(r => setTrucks(r.data));
-    api.get("/customers").then(r => setCustomers(r.data));
+    api.get("/trucks").then(r => setTrucks(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+    api.get("/customers").then(r => setCustomers(Array.isArray(r.data) ? r.data : [])).catch(() => {});
   }, []);
   return (
     <div>

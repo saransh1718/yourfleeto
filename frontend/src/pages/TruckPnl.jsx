@@ -48,14 +48,16 @@ export default function TruckPnl() {
         }
       />
 
-      {loading && !data ? <div className="text-sm text-muted-foreground">Loading truck P&L…</div> : (
+      {!data ? (
+        <div className="text-sm text-muted-foreground">{loading ? "Loading truck P&L…" : "No P&L data available. Please try again."}</div>
+      ) : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <StatTile testId="pnl-revenue" label="Revenue" value={inr(totals.total_revenue)} />
             <StatTile testId="pnl-cost" label="Operating Cost" value={inr(totals.operating_expense)} accent="secondary" />
             <StatTile testId="pnl-profit" label="Operating Profit" value={inr(totals.operating_profit)} sub={`${pct(totals.margin_pct)} margin`} />
             <StatTile testId="pnl-distance" label="Distance" value={`${Number(totals.distance_km || 0).toLocaleString()} km`} />
-            <StatTile testId="pnl-profitable" label="Profitable Trucks" value={`${profitable}/${data.rows.length}`} />
+            <StatTile testId="pnl-profitable" label="Profitable Trucks" value={`${profitable}/${(data.rows || []).length}`} />
           </div>
 
           {selected && (

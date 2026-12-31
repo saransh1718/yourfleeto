@@ -17,7 +17,7 @@ export default function Settings() {
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ role: "viewer" });
 
-  const load = () => api.get("/team").then(r => setTeam(r.data));
+  const load = () => api.get("/team").then(r => setTeam(Array.isArray(r.data) ? r.data : [])).catch(() => toast.error("Failed to load team"));
   useEffect(() => { load(); }, []);
 
   const invite = async () => {

@@ -1,18 +1,19 @@
 import React, { useEffect, useState } from "react";
-import api from "@/lib/api";
+import api, { getApiErrorMessage } from "@/lib/api";
+import { toast } from "sonner";
 import { PageHeader, StatTile, inr } from "@/components/Shared";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-const INCOME_CATEGORIES = ["Trip Revenue", "Contract Payments", "Other"];
+const INCOME_CATEGORIES = ["Brokerage / Commission", "Insurance Claim", "Asset / Scrap Sale", "Interest / Refund", "Other"];
 const EXPENSE_CATEGORIES = [
-  "Fuel",
-  "Maintenance",
-  "Toll (FASTag)",
-  "Driver Salaries",
-  "Staff Salaries",
-  "Contract Investment",
+  "Office Rent",
+  "Permits & Road Tax",
+  "Insurance",
+  "Utilities & Internet",
+  "Legal & Audit",
+  "Marketing / Admin",
   "Other",
 ];
 
@@ -138,10 +139,19 @@ export default function Accounting() {
   const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [month, setMonth] = useState(defaultMonth);
   const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState("");
   const [modalType, setModalType] = useState(null); // "income" | "expense" | null
 
   const fetchData = () => {
-    api.get(`/accounting/${month}`).then(r => setData(r.data));
+    if (!/^\d{4}-\d{2}$/.test(month || "")) return;
+    setLoadError("");
+    api.get(`/accounting/${month}`)
+      .then(r => setData(r.data))
+      .catch(e => {
+        const msg = getApiErrorMessage(e, "Failed to load accounting data");
+        setLoadError(msg);
+        toast.error(msg);
+      });
   };
 
   useEffect(() => {
@@ -149,6 +159,14 @@ export default function Accounting() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month]);
 
+  if (loadError && !data) {
+    return (
+      <div className="border border-destructive/30 bg-destructive/5 rounded-md p-6 text-sm space-y-3">
+        <div className="text-destructive font-medium">{loadError}</div>
+        <button className="text-xs px-3 py-1.5 rounded-md border border-border" onClick={fetchData}>Retry</button>
+      </div>
+    );
+  }
   if (!data) return <div className="text-sm text-muted-foreground">Loading…</div>;
 
   const Row = ({ k, v, bold, note }) => (
@@ -171,20 +189,20 @@ export default function Accounting() {
         subtitle="Connected P&L: trip revenue and linked expenses flow here automatically. Avoid duplicate entry."
         testId="accounting-header"
         action={
-          <div className="flex items-end gap-3">
+          <div className="flex flex-wrap items-end gap-2">
             <div>
               <Label htmlFor="month" className="text-xs">Month</Label>
               <Input id="month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="accounting-month-input" />
             </div>
             <button
-              className="text-sm px-3 py-2 rounded-md bg-primary text-primary-foreground"
+              className="text-sm px-3 py-2 rounded-md bg-primary text-primary-foreground whitespace-nowrap shrink-0"
               onClick={() => setModalType("income")}
               data-testid="log-income-button"
             >
               + Log Income
             </button>
             <button
-              className="text-sm px-3 py-2 rounded-md border border-border"
+              className="text-sm px-3 py-2 rounded-md border border-border whitespace-nowrap shrink-0"
               onClick={() => setModalType("expense")}
               data-testid="log-expense-button"
             >

@@ -50,7 +50,7 @@ function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <Toaster theme="dark" position="top-right" richColors />
+        <Toaster position="top-right" richColors />
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
@@ -83,6 +83,7 @@ function App() {
             <Route path="platform" element={<PlatformCenter />} />
             <Route path="driver-portal" element={<DriverPortal />} />
           </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthProvider>
     </BrowserRouter>

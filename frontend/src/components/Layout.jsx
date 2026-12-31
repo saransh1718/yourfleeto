@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, Navigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Wrench, FileSignature,
@@ -61,20 +61,27 @@ export default function Layout() {
   const { user, company, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem("yfa_theme") !== "light");
-  const nav = useNavigate();
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("yfa_theme", dark ? "dark" : "light");
   }, [dark]);
 
-  if (!user) { nav("/login"); return null; }
+  if (!user) return <Navigate to="/login" replace />;
+
+  const isDriver = user.role === "driver";
+  const visibleGroups = isDriver
+    ? [{ title: "Driver", items: [{ to: "/app/driver-portal", label: "Driver Portal", icon: Smartphone }] }]
+    : NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((item) => item.to !== "/app/driver-portal"),
+      })).filter((g) => g.items.length > 0);
 
   return (
     <div className="min-h-screen bg-background text-foreground flex">
       {/* Sidebar */}
-      <aside className={`fixed lg:sticky top-0 left-0 h-screen w-64 bg-card border-r border-border z-40 transition-transform ${open ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`} data-testid="sidebar">
-        <div className="h-16 px-6 flex items-center justify-between border-b border-border">
+      <aside className={`fixed lg:sticky top-0 left-0 h-screen w-64 bg-card border-r border-border z-40 flex flex-col transition-transform ${open ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`} data-testid="sidebar">
+        <div className="h-16 px-6 flex items-center justify-between border-b border-border shrink-0">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-md bg-primary grid place-items-center">
               <Truck className="w-4 h-4 text-primary-foreground" />
@@ -86,8 +93,8 @@ export default function Layout() {
           </div>
           <button className="lg:hidden" onClick={() => setOpen(false)} data-testid="sidebar-close"><X className="w-5 h-5" /></button>
         </div>
-        <nav className="p-3 space-y-4 overflow-y-auto max-h-[calc(100vh-8rem)]">
-          {NAV_GROUPS.map((group) => (
+        <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
+          {visibleGroups.map((group) => (
             <div key={group.title} className="space-y-1">
               <div className="px-3 text-[10px] font-mono-tab uppercase tracking-widest text-muted-foreground/70 font-semibold">
                 {group.title}
@@ -115,7 +122,7 @@ export default function Layout() {
             </div>
           ))}
         </nav>
-        <div className="absolute bottom-0 left-0 right-0 p-3 border-t border-border bg-card">
+        <div className="shrink-0 p-3 border-t border-border bg-card">
           <div className="flex items-center gap-2 px-2 py-2">
             <div className="w-8 h-8 rounded-full bg-primary/20 text-primary grid place-items-center font-semibold text-sm">
               {user.name?.[0]?.toUpperCase()}

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Truck } from "lucide-react";
+import { getApiErrorMessage } from "@/lib/api";
 
 export default function Signup() {
   const { signup } = useAuth();
@@ -15,7 +16,7 @@ export default function Signup() {
   const submit = async (e) => {
     e.preventDefault(); setLoading(true);
     try { await signup(f); toast.success("Workspace created"); nav("/app"); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Signup failed"); }
+    catch (err) { toast.error(getApiErrorMessage(err, "Signup failed")); }
     setLoading(false);
   };
   return (
@@ -42,20 +43,20 @@ export default function Signup() {
             <h1 className="font-display font-bold text-3xl tracking-tight mt-1">Spin up your workspace.</h1>
           </div>
           <div>
-            <Label className="text-xs">Company name</Label>
-            <Input value={f.company_name} onChange={(e) => setF({ ...f, company_name: e.target.value })} required data-testid="signup-company-input" />
+            <Label htmlFor="signup-company" className="text-xs">Company name</Label>
+            <Input id="signup-company" value={f.company_name} onChange={(e) => setF({ ...f, company_name: e.target.value })} required data-testid="signup-company-input" />
           </div>
           <div>
-            <Label className="text-xs">Your name</Label>
-            <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required data-testid="signup-name-input" />
+            <Label htmlFor="signup-name" className="text-xs">Your name</Label>
+            <Input id="signup-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required data-testid="signup-name-input" />
           </div>
           <div>
-            <Label className="text-xs">Work email</Label>
-            <Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required data-testid="signup-email-input" />
+            <Label htmlFor="signup-email" className="text-xs">Work email</Label>
+            <Input id="signup-email" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required data-testid="signup-email-input" />
           </div>
           <div>
-            <Label className="text-xs">Password</Label>
-            <Input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required minLength={6} data-testid="signup-password-input" />
+            <Label htmlFor="signup-password" className="text-xs">Password</Label>
+            <Input id="signup-password" type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required minLength={6} data-testid="signup-password-input" />
           </div>
           <Button type="submit" className="w-full" disabled={loading} data-testid="signup-submit-btn">
             {loading ? "Creating…" : "Create workspace"}

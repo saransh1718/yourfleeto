@@ -33,17 +33,20 @@ async def _init_conn(conn: asyncpg.Connection):
 
 
 async def init_db() -> asyncpg.Pool:
-    """Create pool + run schema.sql (idempotent). Retries a few times.
+    """Create pool + run schema.sql (idempotent). Retries with short timeouts
+    so paused/unreachable databases fail fast with clear logs instead of hanging.
     Auto-enables SSL for remote hosts (required by Supabase, Neon, etc)."""
     global _pool
     if _pool:
         return _pool
-    dsn = os.environ["DATABASE_URL"]
+    dsn = os.environ.get("DATABASE_URL", "").strip()
+    if not dsn:
+        raise RuntimeError("DATABASE_URL environment variable is not configured")
     # Force SSL for remote hosts (Supabase, Neon, Railway etc require it)
     is_local = "localhost" in dsn or "127.0.0.1" in dsn
     ssl_mode = None if is_local else "require"
     last_err = None
-    for i in range(5):
+    for i in range(3):
         try:
             _pool = await asyncpg.create_pool(
                 dsn=dsn,
@@ -52,21 +55,37 @@ async def init_db() -> asyncpg.Pool:
                 init=_init_conn,
                 statement_cache_size=0,  # Supabase pooler compatibility
                 ssl=ssl_mode,
+                timeout=10,
                 command_timeout=30,
             )
             break
         except Exception as e:
             last_err = e
-            log.warning(f"DB connect attempt {i+1} failed: {e}")
-            await asyncio.sleep(2)
+            log.warning(f"DB connect attempt {i+1}/3 failed: {e}")
+            if i < 2:
+                await asyncio.sleep(i + 1)
     if not _pool:
-        raise RuntimeError(f"Could not connect to Postgres: {last_err}")
+        raise RuntimeError(
+            "Could not connect to Postgres (check if Supabase is paused and that "
+            f"DATABASE_URL uses the Transaction Pooler port 6543): {last_err}"
+        )
 
     schema = (ROOT / "schema.sql").read_text()
     async with _pool.acquire() as conn:
         await conn.execute(schema)
     log.info(f"Postgres pool ready · schema applied · ssl={'yes' if ssl_mode else 'no (localhost)'}")
     return _pool
+
+
+async def ping() -> bool:
+    """Return True if the Postgres pool responds to SELECT 1."""
+    if _pool is None:
+        return False
+    try:
+        val = await _pool.fetchval("SELECT 1", timeout=5)
+        return val == 1
+    except Exception:
+        return False
 
 
 async def close_db():
