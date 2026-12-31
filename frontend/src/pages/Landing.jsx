@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,7 +14,9 @@ import {
   CreditCard,
   PhoneCall,
   Mail,
-  ChevronDown
+  ChevronDown,
+  Menu,
+  X
 } from "lucide-react";
 import {
   Accordion,
@@ -135,6 +137,7 @@ const FAQS = [
 
 export default function Landing() {
   const nav = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="min-h-screen bg-background text-foreground scroll-smooth">
       {/* Nav */}
@@ -172,8 +175,25 @@ export default function Landing() {
             <Button onClick={() => nav("/signup")} data-testid="landing-signup-btn">
               Sign up
             </Button>
+            <button
+              type="button"
+              className="md:hidden p-2 rounded-md border border-border text-muted-foreground hover:text-foreground"
+              aria-label="Toggle navigation menu"
+              onClick={() => setMenuOpen((v) => !v)}
+              data-testid="landing-mobile-menu-btn"
+            >
+              {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
           </div>
         </div>
+        {menuOpen && (
+          <nav className="md:hidden border-t border-border bg-background px-6 py-4 flex flex-col gap-3 text-sm text-muted-foreground">
+            <a href="#features" onClick={() => setMenuOpen(false)} className="hover:text-foreground">Features</a>
+            <a href="#pricing" onClick={() => setMenuOpen(false)} className="hover:text-foreground">Pricing</a>
+            <a href="#track" onClick={() => setMenuOpen(false)} className="hover:text-foreground">Track Shipment</a>
+            <a href="#faq" onClick={() => setMenuOpen(false)} className="hover:text-foreground">FAQ</a>
+          </nav>
+        )}
       </header>
 
       {/* Hero */}
@@ -328,14 +348,20 @@ export default function Landing() {
                 </div>
 
                 <div className="mt-8 pt-4">
-                  <Button
-                    size="lg"
-                    variant={p.popular ? "default" : "outline"}
-                    className="w-full text-sm font-semibold"
-                    onClick={() => nav("/signup")}
-                  >
-                    {p.cta}
-                  </Button>
+                  {p.name === "Enterprise" ? (
+                    <Button size="lg" variant="outline" className="w-full text-sm font-semibold" asChild>
+                      <a href="mailto:sales@yourfleetai.com">{p.cta}</a>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="lg"
+                      variant={p.popular ? "default" : "outline"}
+                      className="w-full text-sm font-semibold"
+                      onClick={() => nav("/signup")}
+                    >
+                      {p.cta}
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}

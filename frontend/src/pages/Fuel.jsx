@@ -11,15 +11,12 @@ import { toast } from "sonner";
 export default function FuelPage() {
   const [trucks, setTrucks] = useState([]);
   const [drivers, setDrivers] = useState([]);
+  const [trips, setTrips] = useState([]);
   const [intel, setIntel] = useState(null);
 
-  const load = async () => {
+  const loadIntel = async () => {
     try {
-      const [t, d, f] = await Promise.all([
-        api.get("/trucks"), api.get("/drivers"), api.get("/ai/fuel-intelligence"),
-      ]);
-      setTrucks(Array.isArray(t.data) ? t.data : []);
-      setDrivers(Array.isArray(d.data) ? d.data : []);
+      const f = await api.get("/ai/fuel-intelligence");
       setIntel(f.data || null);
     } catch (e) {
       const detail = e?.response?.data?.detail;
@@ -27,7 +24,16 @@ export default function FuelPage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    Promise.all([api.get("/trucks"), api.get("/drivers"), api.get("/trips")])
+      .then(([t, d, tr]) => {
+        setTrucks(Array.isArray(t.data) ? t.data : []);
+        setDrivers(Array.isArray(d.data) ? d.data : []);
+        setTrips(Array.isArray(tr.data) ? tr.data : []);
+      })
+      .catch(() => {});
+    loadIntel();
+  }, []);
 
   const summary = intel?.summary || {};
   const truckRows = intel?.trucks || [];
@@ -109,11 +115,11 @@ export default function FuelPage() {
             endpoint="fuel"
             title="Fuel Entry"
             testIdPrefix="fuel"
-            onDataChange={() => load()}
+            onDataChange={() => loadIntel()}
             fields={[
               { key: "truck_id", label: "Truck", type: "select", required: true, options: trucks.map(t => ({ value: t.id, label: t.reg_number })) },
               { key: "driver_id", label: "Driver", type: "select", options: [{ value: "__none__", label: "—" }, ...drivers.map(d => ({ value: d.id, label: d.name }))] },
-              { key: "trip_id", label: "Trip (optional)", type: "text", placeholder: "Paste trip ID when linking from Trip" },
+              { key: "trip_id", label: "Trip (optional)", type: "select", options: [{ value: "__none__", label: "— None —" }, ...trips.map(tr => ({ value: tr.id, label: `${tr.lr_number || tr.id.slice(0, 8)} · ${tr.from_location} → ${tr.to_location}` }))] },
               { key: "date", label: "Date", type: "date", required: true },
               { key: "liters", label: "Liters", type: "number", step: "0.01", required: true },
               { key: "rate_per_liter", label: "₹ / Liter", type: "number", step: "0.01", required: true },
@@ -124,7 +130,7 @@ export default function FuelPage() {
             columns={[
               { key: "date", label: "Date" },
               { key: "truck_id", label: "Truck", render: (v) => trucks.find(t => t.id === v)?.reg_number || "—" },
-              { key: "trip_id", label: "Trip", render: (v) => v ? <span className="font-mono-tab text-xs">{String(v).slice(0, 8)}…</span> : "—" },
+              { key: "trip_id", label: "Trip", render: (v) => v ? <span className="font-mono-tab text-xs">{trips.find(tr => tr.id === v)?.lr_number || `${String(v).slice(0, 8)}…`}</span> : "—" },
               { key: "liters", label: "Liters", render: (v) => <span className="font-mono-tab">{v}</span> },
               { key: "rate_per_liter", label: "Rate", render: (v) => `₹${v}` },
               { key: "total_cost", label: "Cost", render: inr },

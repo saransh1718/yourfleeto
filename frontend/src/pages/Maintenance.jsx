@@ -5,7 +5,7 @@ import { PageHeader, inr } from "@/components/Shared";
 
 export default function MaintenancePage() {
   const [trucks, setTrucks] = useState([]);
-  useEffect(() => { api.get("/trucks").then(r => setTrucks(r.data)); }, []);
+  useEffect(() => { api.get("/trucks").then(r => setTrucks(Array.isArray(r.data) ? r.data : [])).catch(() => {}); }, []);
   return (
     <div>
       <PageHeader title="Maintenance" subtitle="Services, tyres, oil, repairs — per truck." testId="maintenance-header" />

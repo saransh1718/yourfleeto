@@ -85,12 +85,16 @@ export default function CrudTable({ endpoint, title, fields, columns, initial = 
 
   const del = async (row) => {
     if (!window.confirm("Delete this record?")) return;
-    await api.delete(`/${endpoint}/${row.id}`);
-    if (endpoint === "compliance") {
-      window.dispatchEvent(new Event("compliance:refresh"));
+    try {
+      await api.delete(`/${endpoint}/${row.id}`);
+      if (endpoint === "compliance") {
+        window.dispatchEvent(new Event("compliance:refresh"));
+      }
+      toast.success("Deleted");
+      load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Delete failed");
     }
-    toast.success("Deleted");
-    load();
   };
 
   const filtered = q ? rows.filter(r => JSON.stringify(r).toLowerCase().includes(q.toLowerCase())) : rows;

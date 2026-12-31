@@ -7,8 +7,8 @@ export default function Fastag() {
   const [trucks, setTrucks] = useState([]);
   const [entries, setEntries] = useState([]);
   useEffect(() => {
-    api.get("/trucks").then(r => setTrucks(r.data));
-    api.get("/fastag").then(r => setEntries(r.data));
+    api.get("/trucks").then(r => setTrucks(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+    api.get("/fastag").then(r => setEntries(Array.isArray(r.data) ? r.data : [])).catch(() => {});
   }, []);
 
   const balances = {};
@@ -21,7 +21,7 @@ export default function Fastag() {
     <div>
       <PageHeader title="FASTag" subtitle="Recharges & toll deductions with per-truck balance." testId="fastag-header" />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-        {trucks.slice(0, 4).map(t => (
+        {trucks.map(t => (
           <StatTile key={t.id} testId={`fastag-balance-${t.id}`} label={t.reg_number} value={inr(balances[t.id] || 0)} sub="Balance" accent={(balances[t.id] || 0) < 1000 ? "secondary" : "primary"} />
         ))}
       </div>

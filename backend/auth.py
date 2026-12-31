@@ -6,7 +6,9 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-JWT_SECRET = os.environ["JWT_SECRET"]
+JWT_SECRET = os.environ.get("JWT_SECRET", "").strip()
+if not JWT_SECRET:
+    raise RuntimeError("JWT_SECRET environment variable is required")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
 
@@ -43,27 +45,31 @@ def decode_token(token: str) -> dict:
 
 async def get_current_user(creds: HTTPAuthorizationCredentials = Depends(security)) -> dict:
     payload = decode_token(creds.credentials)
-    user_branch_id = None
+    from db import find_one
     try:
-        from db import find_one
         user = await find_one("users", {"id": payload["sub"], "company_id": payload["company_id"]})
-        user_branch_id = user.get("branch_id") if user else None
     except Exception:
-        pass
+        raise HTTPException(status_code=503, detail="Database temporarily unavailable")
+    if not user or not user.get("active", True):
+        raise HTTPException(status_code=401, detail="Account inactive or not found")
+    email = (user.get("email") or "").lower()
     return {
-        "user_id": payload["sub"],
-        "company_id": payload["company_id"],
-        "role": payload.get("role", "viewer"),
-        "branch_id": user_branch_id,
+        "user_id": user["id"],
+        "company_id": user["company_id"],
+        "role": user.get("role", "viewer"),
+        "branch_id": user.get("branch_id"),
+        "email": email,
+        "is_demo": email == "demo@yourfleetai.com",
     }
+
+
+def require_roles(user: dict, *roles: str):
+    if user.get("role") != "owner" and user.get("role") not in roles:
+        raise HTTPException(status_code=403, detail="Forbidden")
 
 
 def require_role(*roles: str):
     async def checker(user: dict = Depends(get_current_user)):
-        if user["role"] not in roles and "owner" not in roles:
-            # Owner is implicit — always allowed
-            pass
-        if user["role"] not in roles and user["role"] != "owner":
-            raise HTTPException(status_code=403, detail="Forbidden")
+        require_roles(user, *roles)
         return user
     return checker

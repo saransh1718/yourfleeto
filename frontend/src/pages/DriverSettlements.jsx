@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Wallet, RefreshCw, Pencil, CreditCard } from "lucide-react";
+import { Wallet, RefreshCw, Pencil, CreditCard, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 const money = (v) => inr(Number(v || 0));
@@ -83,14 +83,19 @@ export default function DriverSettlements() {
 
   const deletePayment = async (settlementId, paymentId) => {
     if (!window.confirm("Delete this driver payment?")) return;
-    try { await api.delete(`/driver-settlements/${settlementId}/payments/${paymentId}`); toast.success("Payment reversed"); await load(); }
-    catch (e) { toast.error(e?.response?.data?.detail || "Could not reverse payment"); }
+    try {
+      await api.delete(`/driver-settlements/${settlementId}/payments/${paymentId}`);
+      toast.success("Payment reversed");
+      const detail = (await api.get(`/driver-settlements/${settlementId}`)).data;
+      setPayment(prev => prev && prev.id === settlementId ? { ...prev, outstanding: detail.outstanding, payments: detail.payments || [] } : prev);
+      await load();
+    } catch (e) { toast.error(e?.response?.data?.detail || "Could not reverse payment"); }
   };
 
   const openPayment = async (row) => {
     try {
       const detail = (await api.get(`/driver-settlements/${row.id}`)).data;
-      setPayment({ id: row.id, driver_name: row.driver_name, outstanding: detail.outstanding, amount: detail.outstanding || "", date: today(), mode: "bank", notes: "" });
+      setPayment({ id: row.id, driver_name: row.driver_name, outstanding: detail.outstanding, amount: detail.outstanding || "", date: today(), mode: "bank", notes: "", payments: detail.payments || [] });
     } catch (e) { toast.error("Could not load settlement"); }
   };
 
@@ -118,6 +123,6 @@ export default function DriverSettlements() {
       <div className="col-span-2"><Label className="text-xs">Notes</Label><textarea className="w-full min-h-[70px] rounded-md border border-border bg-background p-2 text-sm" value={edit?.notes || ""} onChange={e => setEdit({...edit,notes:e.target.value})} /></div>
     </div><DialogFooter><Button variant="outline" onClick={() => setEdit(null)}>Cancel</Button><Button onClick={saveEdit} disabled={saving}>{saving ? 'Saving…' : 'Save Settlement'}</Button></DialogFooter></DialogContent></Dialog>
 
-    <Dialog open={!!payment} onOpenChange={v => !v && setPayment(null)}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>Pay {payment?.driver_name}</DialogTitle><DialogDescription>Outstanding: {money(payment?.outstanding)}</DialogDescription></DialogHeader><div className="space-y-3"><div><Label className="text-xs">Amount (₹)</Label><Input type="number" value={payment?.amount ?? ""} onChange={e => setPayment({...payment,amount:e.target.value})} /></div><div><Label className="text-xs">Date</Label><Input type="date" value={payment?.date || today()} onChange={e => setPayment({...payment,date:e.target.value})} /></div><div><Label className="text-xs">Mode</Label><select className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm" value={payment?.mode || 'bank'} onChange={e => setPayment({...payment,mode:e.target.value})}><option>bank</option><option>upi</option><option>cash</option><option>cheque</option></select></div><div><Label className="text-xs">Notes</Label><Input value={payment?.notes || ''} onChange={e => setPayment({...payment,notes:e.target.value})} /></div></div><DialogFooter><Button variant="outline" onClick={() => setPayment(null)}>Cancel</Button><Button onClick={addPayment} disabled={saving}>Record Payment</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={!!payment} onOpenChange={v => !v && setPayment(null)}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>Pay {payment?.driver_name}</DialogTitle><DialogDescription>Outstanding: {money(payment?.outstanding)}</DialogDescription></DialogHeader><div className="space-y-3"><div><Label className="text-xs">Amount (₹)</Label><Input type="number" value={payment?.amount ?? ""} onChange={e => setPayment({...payment,amount:e.target.value})} /></div><div><Label className="text-xs">Date</Label><Input type="date" value={payment?.date || today()} onChange={e => setPayment({...payment,date:e.target.value})} /></div><div><Label className="text-xs">Mode</Label><select className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm" value={payment?.mode || 'bank'} onChange={e => setPayment({...payment,mode:e.target.value})}><option>bank</option><option>upi</option><option>cash</option><option>cheque</option></select></div><div><Label className="text-xs">Notes</Label><Input value={payment?.notes || ''} onChange={e => setPayment({...payment,notes:e.target.value})} /></div>{payment?.payments?.length > 0 && <div className="border-t border-border pt-3 space-y-2"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Recorded payments</div>{payment.payments.map(p => <div key={p.id} className="flex items-center justify-between text-xs border border-border rounded px-2 py-1.5"><span>{p.date} · {p.mode} · {money(p.amount)}</span><Button type="button" variant="ghost" size="icon" className="h-6 w-6" title="Reverse payment" onClick={() => deletePayment(payment.id, p.id)}><Trash2 className="w-3 h-3 text-destructive" /></Button></div>)}</div>}</div><DialogFooter><Button variant="outline" onClick={() => setPayment(null)}>Cancel</Button><Button onClick={addPayment} disabled={saving}>Record Payment</Button></DialogFooter></DialogContent></Dialog>
   </div>;
 }

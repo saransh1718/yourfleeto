@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from datetime import datetime, timezone, timedelta
 import secrets
 import db as pgdb
-from auth import get_current_user
+from auth import get_current_user, require_roles
 from truck_pnl import build_truck_pnl
 
 router = APIRouter(prefix="/phase2", tags=["phase2"])
@@ -62,6 +62,7 @@ async def receivables_payables(u: dict = Depends(get_current_user)):
 
 @router.post('/payables')
 async def payable_create(payload: dict, u: dict = Depends(get_current_user)):
+    require_roles(u, 'manager', 'accountant')
     await ensure_payables(); cid=u['company_id']; amount=money(payload.get('amount'))
     if not payload.get('vendor') or amount <= 0 or not payload.get('due_date'):
         raise HTTPException(400,'Vendor, amount and due date are required')
@@ -71,6 +72,7 @@ async def payable_create(payload: dict, u: dict = Depends(get_current_user)):
 
 @router.post('/payables/{pid}/payment')
 async def payable_payment(pid: str, payload: dict, u: dict = Depends(get_current_user)):
+    require_roles(u, 'manager', 'accountant')
     await ensure_payables(); p=await pgdb.find_one('payables', {'id':pid,'company_id':u['company_id']})
     if not p: raise HTTPException(404,'Payable not found')
     amt=money(payload.get('amount')); outstanding=money(float(p['amount'])-float(p.get('amount_paid') or 0))
@@ -80,6 +82,7 @@ async def payable_payment(pid: str, payload: dict, u: dict = Depends(get_current
 
 @router.delete('/payables/{pid}')
 async def payable_delete(pid: str, u: dict = Depends(get_current_user)):
+    require_roles(u, 'manager', 'accountant')
     await ensure_payables(); await pgdb.delete('payables', {'id':pid,'company_id':u['company_id']}); return {'ok':True}
 
 @router.get('/compliance-automation')
@@ -137,6 +140,5 @@ async def ai_proactive(u: dict = Depends(get_current_user)):
     for r in pnl.get('rows',[]):
         if float(r.get('operating_profit') or 0)<0:
             alerts.append({'type':'profitability','priority':'medium','title':f"{r['truck'].get('reg_number')} is loss-making this month",'detail':f"Operating result ₹{float(r.get('operating_profit') or 0):,.0f}."})
-    order={'critical':0,'high':0.5,'medium':2,'low':3}
     order={'critical':0,'high':1,'medium':2,'low':3}; alerts.sort(key=lambda x:order.get(x['priority'],9))
     return {'generated_at':now.isoformat(),'count':len(alerts),'alerts':alerts[:50]}

@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Truck, Chrome } from "lucide-react";
-import { API } from "@/lib/api";
+import api, { API, getApiErrorMessage } from "@/lib/api";
 
 export default function Login() {
   const { login } = useAuth();
@@ -15,11 +15,30 @@ export default function Login() {
   const [email, setEmail] = useState("demo@yourfleetai.com");
   const [password, setPassword] = useState("Demo@123");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [serverError, setServerError] = useState("");
   const submit = async (e) => {
-    e.preventDefault(); setLoading(true);
+    e.preventDefault(); setLoading(true); setServerError("");
     try { await login(email, password); toast.success("Welcome back"); nav("/app"); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Login failed"); }
+    catch (err) {
+      const msg = getApiErrorMessage(err, "Login failed");
+      setServerError(msg);
+      toast.error(msg);
+    }
     setLoading(false);
+  };
+  const startGoogleLogin = async () => {
+    setGoogleLoading(true);
+    setServerError("");
+    try {
+      await api.get("/health", { timeout: 10000 });
+      window.location.href = `${API}/auth/google`;
+    } catch (err) {
+      const msg = getApiErrorMessage(err, "Google sign-in is temporarily unavailable.");
+      setServerError(msg);
+      toast.error(msg);
+      setGoogleLoading(false);
+    }
   };
   return (
     <div className="min-h-screen grid lg:grid-cols-2">
@@ -52,21 +71,27 @@ export default function Login() {
             <Label htmlFor="password" className="text-xs">Password</Label>
             <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required data-testid="login-password-input" />
           </div>
+          {serverError && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert" data-testid="login-error">
+              {serverError}
+            </div>
+          )}
           <Button
             type="button"
             variant="outline"
             className="w-full"
-            onClick={() => { window.location.href = `${API}/auth/google`; }}
+            disabled={loading || googleLoading}
+            onClick={startGoogleLogin}
             data-testid="google-login-btn"
           >
             <Chrome className="w-4 h-4 mr-2" />
-            Continue with Google
+            {googleLoading ? "Connecting to server…" : "Continue with Google"}
           </Button>
           <div className="relative py-1">
             <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-border" /></div>
             <div className="relative flex justify-center text-[10px] uppercase tracking-widest"><span className="bg-background px-2 text-muted-foreground">or</span></div>
           </div>
-          <Button type="submit" className="w-full" disabled={loading} data-testid="login-submit-btn">
+          <Button type="submit" className="w-full" disabled={loading || googleLoading} data-testid="login-submit-btn">
             {loading ? "Signing in…" : "Sign in"}
           </Button>
           <div className="text-sm text-center text-muted-foreground">

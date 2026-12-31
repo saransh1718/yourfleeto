@@ -20,12 +20,12 @@ export default function Invoices() {
   const [form, setForm] = useState({ items: [{ description: "", quantity: 1, rate: 0, amount: 0 }], gst_rate: 5, interstate: false });
 
   const load = () => {
-    api.get("/invoices").then(r => setRows(r.data));
-    api.get("/invoices/aging/report").then(r => setAging(r.data));
+    api.get("/invoices").then(r => setRows(Array.isArray(r.data) ? r.data : [])).catch(() => toast.error("Failed to load invoices"));
+    api.get("/invoices/aging/report").then(r => setAging(r.data || {})).catch(() => {});
   };
   useEffect(() => {
     load();
-    api.get("/customers").then(r => setCustomers(r.data));
+    api.get("/customers").then(r => setCustomers(Array.isArray(r.data) ? r.data : [])).catch(() => {});
   }, []);
 
   const addItem = () => setForm(f => ({ ...f, items: [...f.items, { description: "", quantity: 1, rate: 0, amount: 0 }] }));
@@ -67,8 +67,12 @@ export default function Invoices() {
 
   const del = async (id) => {
     if (!window.confirm("Delete?")) return;
-    await api.delete(`/invoices/${id}`);
-    load();
+    try {
+      await api.delete(`/invoices/${id}`);
+      load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Delete failed");
+    }
   };
 
   return (
