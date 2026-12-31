@@ -39,11 +39,11 @@ Save this connection string — you'll paste it into Render.
 
 ## Step 2 — Backend on Render (free)
 
-1. Push your code to GitHub if you haven't already (repo: `saransh1718/fleetgpt`)
+1. Push your code to GitHub if you haven't already (repo: `saransh1718/yourfleeto`)
 2. Go to **https://render.com** → sign up with GitHub (no credit card)
-3. Click **New +** → **Web Service** → connect the `fleetgpt` repo
+3. Click **New +** → **Web Service** → connect the `yourfleeto` repo
 4. Fill in the settings:
-   - **Name**: `yourfleetai-backend`
+   - **Name**: `yourfleeto-backend`
    - **Root Directory**: `backend`
    - **Runtime**: `Python 3`
    - **Build Command**: `pip install -r requirements.txt`
@@ -60,9 +60,9 @@ Save this connection string — you'll paste it into Render.
    ```
    *(You'll tighten `CORS_ORIGINS` in Step 4)*
 6. Click **Create Web Service** → wait 3-5 min for build
-7. Once deployed, copy your backend URL — it looks like `https://yourfleetai-backend.onrender.com`
+7. Once deployed, copy your backend URL — it looks like `https://yourfleeto-backend.onrender.com`
 
-**Test it**: open `https://yourfleetai-backend.onrender.com/api/` in a browser — you should see `{"message":"Hello World"}`.
+**Test it**: open `https://yourfleeto-backend.onrender.com/api/health` in a browser — you should see `{"ok":true,"database":true}`.
 
 The backend auto-runs `schema.sql` on first start and seeds demo data (`demo@yourfleetai.com` / `Demo@123`).
 
@@ -71,7 +71,7 @@ The backend auto-runs `schema.sql` on first start and seeds demo data (`demo@you
 ## Step 3 — Frontend on Vercel (free)
 
 1. Go to **https://vercel.com** → sign up with GitHub (no credit card)
-2. Click **Add New → Project** → import the `fleetgpt` repo
+2. Click **Add New → Project** → import the `yourfleeto` repo
 3. Fill in the settings:
    - **Framework Preset**: Create React App (auto-detected)
    - **Root Directory**: `frontend`
@@ -79,11 +79,11 @@ The backend auto-runs `schema.sql` on first start and seeds demo data (`demo@you
    - **Output Directory**: leave default (`build`)
 4. Add **Environment Variable**:
    ```
-   REACT_APP_BACKEND_URL = https://yourfleetai-backend.onrender.com
+   REACT_APP_BACKEND_URL = https://yourfleeto-backend.onrender.com
    ```
    *(Use YOUR Render URL from Step 2)*
 5. Click **Deploy** → wait 2-3 min
-6. Once live, you'll get a URL like `https://fleetgpt.vercel.app`
+6. Once live, you'll get a URL like `https://yourfleeto-one.vercel.app`
 
 ---
 
@@ -94,7 +94,7 @@ Now that Vercel gave you a URL, go back to Render:
 1. Render → your service → **Environment** tab
 2. Edit `CORS_ORIGINS`:
    ```
-   CORS_ORIGINS = https://fleetgpt.vercel.app
+   CORS_ORIGINS = https://yourfleeto-one.vercel.app
    ```
 3. Save — Render will auto-restart the backend
 
@@ -106,7 +106,7 @@ Render free tier sleeps the backend after 15 min. First request wakes it up in ~
 
 1. Go to **https://uptimerobot.com** → sign up (free)
 2. **Add New Monitor** → HTTP(s)
-3. URL: `https://yourfleetai-backend.onrender.com/api/`
+3. URL: `https://yourfleeto-backend.onrender.com/api/health`
 4. Interval: 5 minutes
 5. Save
 
@@ -116,10 +116,10 @@ Now your backend gets pinged every 5 min and stays awake 24/7. Still totally fre
 
 ## You're done! 🎉
 
-Your live URL: **https://fleetgpt.vercel.app** (or your custom Vercel name)
+Your live URL: **https://yourfleeto-one.vercel.app** (or your custom Vercel name)
 
 - Login with `demo@yourfleetai.com` / `Demo@123`
-- Public tracking: `https://fleetgpt.vercel.app/track/LR-2026-00001`
+- Public tracking: `https://yourfleeto-one.vercel.app/track/LR-2026-00001`
 
 ---
 
